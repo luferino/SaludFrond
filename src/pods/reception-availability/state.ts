@@ -5,8 +5,19 @@ import { academicPaginationNavigation, parseAcademicPagination } from '../../sha
 import type { AcademicPagination, AcademicPaginationNavigation } from '../../shared/academic-api';
 import { loadCareerScope, parseRequestedCareer } from '../reception/careers';
 import type { ReceptionCareer } from '../reception/careers';
-import { isUuid, listAvailabilityContexts, listAvailabilityHistory } from './api';
-import type { AvailabilityActivity, AvailabilityContext } from './api';
+import { isUuid, listAvailabilityAssignments, listAvailabilityContexts, listAvailabilityHistory } from './api';
+import type { AssignmentFilter, AvailabilityActivity, AvailabilityAssignment, AvailabilityContext } from './api';
+
+type AssignmentView = {
+	context: string | null;
+	status: AssignmentFilter;
+	page: AcademicPagination;
+	items: AvailabilityAssignment[];
+	navigation: AcademicPaginationNavigation;
+	error: string | null;
+};
+
+export const assignmentContextKey = (context: AvailabilityContext) => `${context.subject_id}:${context.academic_group_id}`;
 
 export type ReceptionAvailabilityState =
 	| { kind: 'session-expired' }
@@ -24,6 +35,7 @@ export type ReceptionAvailabilityState =
 		contextsPage: AcademicPagination;
 		contextsNavigation: AcademicPaginationNavigation;
 		contextsError: string | null;
+		assignment: AssignmentView;
 		history: AvailabilityActivity[];
 		historyPage: AcademicPagination;
 		historyNavigation: AcademicPaginationNavigation;
@@ -47,7 +59,7 @@ const isStatus = (error: unknown, status: number) => error instanceof ApiError &
 
 // Each section reads its own prefixed pagination (contexts_limit, history_offset, ...).
 // An invalid value is reported and replaced by the defaults; it is never forwarded.
-function sectionPagination(params: URLSearchParams, section: 'contexts' | 'history'): { page: AcademicPagination; invalid: boolean } {
+function sectionPagination(params: URLSearchParams, section: 'contexts' | 'history' | 'assignment'): { page: AcademicPagination; invalid: boolean } {
 	const scoped = new URLSearchParams();
 	for (const key of ['limit', 'offset'] as const) {
 		for (const value of params.getAll(`${section}_${key}`)) scoped.append(key, value);
@@ -56,6 +68,34 @@ function sectionPagination(params: URLSearchParams, section: 'contexts' | 'histo
 		return { page: parseAcademicPagination(scoped), invalid: false };
 	} catch {
 		return { page: DEFAULT_PAGINATION, invalid: true };
+	}
+}
+
+async function loadAssignments(params: URLSearchParams, career: ReceptionCareer, contexts: AvailabilityContext[], cookies: AstroCookies): Promise<AssignmentView> {
+	const filters = params.getAll('assignment_status');
+	const requestedStatus = filters[0];
+	const validStatus = filters.length <= 1 && (requestedStatus === undefined || requestedStatus === 'unassigned' || requestedStatus === 'assigned' || requestedStatus === 'all');
+	const status = validStatus ? requestedStatus ?? 'unassigned' : 'unassigned';
+	const pairs = params.getAll('assignment_context');
+	const context = pairs.length === 1 ? contexts.find((entry) => assignmentContextKey(entry) === pairs[0]) : undefined;
+	const { page, invalid } = sectionPagination(params, 'assignment');
+	const view: AssignmentView = {
+		context: context ? assignmentContextKey(context) : null,
+		status,
+		page,
+		items: [],
+		navigation: { previousOffset: null, nextOffset: null },
+		error: !validStatus || invalid ? 'Revisá los filtros y la paginación del listado.' : null,
+	};
+	if (view.error || pairs.length === 0) return view;
+	if (!context) return { ...view, error: 'Seleccioná una asignatura y un grupo de esta página.' };
+	try {
+		const { subject_id, academic_group_id } = context;
+		const { items } = await listAvailabilityAssignments({ career, subject_id, academic_group_id, status }, page, cookies);
+		return { ...view, items, navigation: academicPaginationNavigation({ ...page, itemsLength: items.length }) };
+	} catch (error) {
+		if (isStatus(error, 401)) throw error;
+		return { ...view, error: isStatus(error, 403) ? FORBIDDEN : 'No se pudo cargar el listado para el contexto seleccionado.' };
 	}
 }
 
@@ -91,6 +131,12 @@ export async function loadReceptionAvailabilityState(params: URLSearchParams, co
 		contextsError = isStatus(error, 403) ? FORBIDDEN : CONTEXTS_UNAVAILABLE;
 	}
 
+	const assignment = await loadAssignments(params, selected, contexts, cookies).catch((error: unknown) => {
+		if (isStatus(error, 401)) return null;
+		throw error;
+	});
+	if (!assignment) return { kind: 'session-expired' };
+
 	let history: AvailabilityActivity[] = [];
 	let historyError: string | null = null;
 	if (patientId) {
@@ -114,6 +160,7 @@ export async function loadReceptionAvailabilityState(params: URLSearchParams, co
 		contextsPage: contextsRead.page,
 		contextsNavigation: academicPaginationNavigation({ ...contextsRead.page, itemsLength: contexts.length }),
 		contextsError,
+		assignment,
 		history,
 		historyPage: historyRead.page,
 		historyNavigation: academicPaginationNavigation({ ...historyRead.page, itemsLength: history.length }),

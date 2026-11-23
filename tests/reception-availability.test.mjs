@@ -145,6 +145,83 @@ test('search rejects extra or missing envelope keys, mismatched pagination and m
 	}
 });
 
+const assignmentPath = '/reception/availability/assignment-status';
+const assignmentPair = `${ids.subject}:${ids.group}`;
+const assignmentDto = (assignment_status = 'unassigned') => ({ ...searchDto(), assignment_status });
+
+function assignmentBackend(outcome) {
+	return backend(({ path, search }) => {
+		if (path === '/reception/careers') return { body: { careers: ['kinesiology'] } };
+		if (path === '/reception/availability/contexts') return { body: envelope([contextDto()], search) };
+		if (path === assignmentPath) return outcome(search);
+		throw new Error(`Unexpected route: ${path}`);
+	});
+}
+
+test('assignment list requests the granted context with Sin asignar as default and supports all filters', async () => {
+	for (const status of [undefined, 'assigned', 'all']) {
+		const row = assignmentDto(status ? 'assigned' : 'unassigned');
+		const net = assignmentBackend((search) => ({ body: envelope([row], search) }));
+		const state = await compile(stateModule, net.fetch);
+		const params = new URLSearchParams({ career: 'kinesiology', assignment_context: assignmentPair });
+		if (status) params.set('assignment_status', status);
+		const result = await state.loadReceptionAvailabilityState(params, cookies());
+		assert.equal(result.kind, 'ready');
+		assert.equal(result.assignment.status, status ?? 'unassigned');
+		assert.deepEqual(plain(result.assignment.items), [row]);
+		assert.deepEqual(net.calls.filter((call) => call.path === assignmentPath).map(route), [
+			`GET ${assignmentPath}?career=kinesiology&subject_id=${ids.subject}&academic_group_id=${ids.group}&status=${status ?? 'unassigned'}&limit=50&offset=0`,
+		]);
+	}
+});
+
+test('assignment list does not request data for unauthorized careers, unrelated contexts or malformed filters', async () => {
+	const net = assignmentBackend(() => { throw new Error('List must not be requested'); });
+	const state = await compile(stateModule, net.fetch);
+	for (const query of [
+		`career=odontology&assignment_context=${assignmentPair}`,
+		`career=kinesiology&assignment_context=${ids.subject}:${ids.otherGroup}`,
+		`career=kinesiology&assignment_context=${assignmentPair}&assignment_context=${assignmentPair}`,
+		`career=kinesiology&assignment_context=${assignmentPair}&assignment_status=assigned&assignment_status=all`,
+		`career=kinesiology&assignment_context=${assignmentPair}&assignment_offset=10001`,
+	]) {
+		const result = await state.loadReceptionAvailabilityState(new URLSearchParams(query), cookies());
+		if (result.kind === 'ready') assert.ok(result.assignment.error);
+		else assert.equal(result.kind, 'select');
+	}
+	assert.equal(net.calls.some((call) => call.path === assignmentPath), false);
+});
+
+test('assignment list validates minimal rows, handles denied scopes and paginates independently', async () => {
+	let outcome = (search) => ({ body: envelope([assignmentDto()], search) });
+	const net = assignmentBackend((search) => outcome(search));
+	const state = await compile(stateModule, net.fetch);
+	const params = new URLSearchParams({ career: 'kinesiology', assignment_context: assignmentPair, assignment_limit: '1', assignment_offset: '2' });
+	const load = () => state.loadReceptionAvailabilityState(params, cookies());
+	let result = await load();
+	assert.deepEqual(plain(result.assignment.navigation), { previousOffset: 1, nextOffset: 3 });
+	assert.deepEqual(plain(result.contextsPage), page);
+	for (const failure of [
+		(search) => ({ body: envelope([{ ...assignmentDto(), documento: '12345678' }], search) }),
+		(search) => ({ body: envelope([assignmentDto('assigned')], search) }),
+		() => ({ status: 403, body: { message: 'internal permission details' } }),
+		() => ({ status: 404, body: { message: 'internal scope details' } }),
+	]) {
+		outcome = failure;
+		result = await load();
+		assert.ok(result.assignment.error);
+		assert.doesNotMatch(result.assignment.error, /internal/);
+		assert.deepEqual(plain(result.assignment.items), []);
+	}
+	outcome = (search) => ({ body: envelope([], search) });
+	result = await load();
+	assert.equal(result.assignment.error, null);
+	assert.deepEqual(plain(result.assignment.items), []);
+	assert.deepEqual(plain(result.assignment.navigation), { previousOffset: 1, nextOffset: null });
+	outcome = () => ({ status: 401, body: {} });
+	assert.equal((await load()).kind, 'session-expired');
+});
+
 test('contexts GET is career scoped and returns the exact context envelope', async () => {
 	const net = backend(({ search }) => ({ body: envelope([contextDto()], search) }));
 	const api = await compile(apiModule, net.fetch);

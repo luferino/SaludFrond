@@ -7,7 +7,7 @@ import '../../styles/academic-panels.css';
 import { RECEPTION_CAREER_LABELS } from '../../pods/reception/careers';
 import type { ReceptionCareer } from '../../pods/reception/careers';
 import { receptionActionUrl } from '../../pods/reception/action-url';
-import { activityLabels, loadReceptionAvailabilityState, resolveReceptionAvailabilityAccess, resultForCareer } from '../../pods/reception-availability/state';
+import { activityLabels, assignmentContextKey, loadReceptionAvailabilityState, resolveReceptionAvailabilityAccess, resultForCareer } from '../../pods/reception-availability/state';
 import { getSession } from '../../shared/session';
 
 Astro.response.headers.set('Cache-Control', 'no-store');
@@ -48,7 +48,9 @@ const selectedName = patientId && ownSearch?.success
 	: undefined;
 const formatDateTime = (value: string) => new Date(value).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' });
 
-// Pagination keeps both sections' pages in the URL, so moving through one never resets the other.
+const assignmentFilters = { unassigned: 'Sin asignar', assigned: 'Ya asignados', all: 'Todos' } as const;
+
+// Context browsing clears a list selection from the previous contexts page.
 function linkFor(overrides: Record<string, string>): string {
 	if (!view) return '/reception/availability';
 	const query = new URLSearchParams({
@@ -59,6 +61,12 @@ function linkFor(overrides: Record<string, string>): string {
 		history_offset: String(view.historyPage.offset),
 	});
 	if (view.patientId) query.set('patient_id', view.patientId);
+	if (view.assignment.context && !('contexts_offset' in overrides)) {
+		query.set('assignment_context', view.assignment.context);
+		query.set('assignment_status', view.assignment.status);
+		query.set('assignment_limit', String(view.assignment.page.limit));
+		query.set('assignment_offset', String(view.assignment.page.offset));
+	}
 	for (const [key, value] of Object.entries(overrides)) query.set(key, value);
 	return `?${query}`;
 }
@@ -100,6 +108,63 @@ function linkFor(overrides: Record<string, string>): string {
 
 		{view && (
 			<>
+				<section class="panel" aria-labelledby="assignment-title">
+					<h2 id="assignment-title">Pacientes disponibles por asignatura y grupo</h2>
+					{view.contextsError && <p role="alert">{view.contextsError}</p>}
+					{!view.contextsError && view.contexts.length === 0 && <p>No hay contextos en esta página.</p>}
+					{view.contexts.length > 0 && (
+						<form id="assignment-filters" method="GET" action="/reception/availability" class="inline-form">
+							<input type="hidden" name="career" value={view.career} />
+							<input type="hidden" name="contexts_limit" value={view.contextsPage.limit} />
+							<input type="hidden" name="contexts_offset" value={view.contextsPage.offset} />
+							<input type="hidden" name="assignment_limit" value={view.assignment.page.limit} />
+							{view.patientId && <input type="hidden" name="patient_id" value={view.patientId} />}
+							<input type="hidden" name="history_limit" value={view.historyPage.limit} />
+							<input type="hidden" name="history_offset" value={view.historyPage.offset} />
+							<label for="assignment-context">Asignatura y grupo</label>
+							<select id="assignment-context" name="assignment_context" required>
+								<option value="" selected={!view.assignment.context}>Seleccioná un contexto</option>
+								{view.contexts.map((context) => (
+									<option value={assignmentContextKey(context)} selected={assignmentContextKey(context) === view.assignment.context}>{context.subject_name} · {context.academic_group_name}</option>
+								))}
+							</select>
+							<label for="assignment-status">Estado de asignación</label>
+							<select id="assignment-status" name="assignment_status">
+								{Object.entries(assignmentFilters).map(([status, label]) => <option value={status} selected={status === view.assignment.status}>{label}</option>)}
+							</select>
+							<button>Ver pacientes</button>
+						</form>
+					)}
+					{(view.contextsNavigation.previousOffset !== null || view.contextsNavigation.nextOffset !== null) && (
+						<nav class="pager" aria-label="Paginación de asignaturas y grupos">
+							{view.contextsNavigation.previousOffset !== null && <a href={`${linkFor({ contexts_offset: String(view.contextsNavigation.previousOffset) })}#assignment-title`}>Contextos anteriores</a>}
+							{view.contextsNavigation.nextOffset !== null && <a href={`${linkFor({ contexts_offset: String(view.contextsNavigation.nextOffset) })}#assignment-title`}>Más contextos</a>}
+						</nav>
+					)}
+					{view.assignment.error && <p role="alert">{view.assignment.error}</p>}
+					{view.assignment.context && !view.assignment.error && (
+						<>
+							{view.assignment.items.length === 0 ? <p role="status">No hay pacientes disponibles en esta página para el filtro seleccionado.</p> : (
+								<ul class="patient-list">
+									{view.assignment.items.map((patient) => (
+										<li>
+											<strong>{patient.apellidos}, {patient.nombres}</strong>
+											<span>{patient.assignment_status === 'assigned' ? 'Ya asignada en esta materia' : 'Sin asignar'}</span>
+											<a href={`${linkFor({ patient_id: patient.patient_id, history_offset: '0' })}#patient-title`}>Ver disponibilidad</a>
+										</li>
+									))}
+								</ul>
+							)}
+							{(view.assignment.navigation.previousOffset !== null || view.assignment.navigation.nextOffset !== null) && (
+								<nav class="pager" aria-label="Paginación de pacientes disponibles">
+									{view.assignment.navigation.previousOffset !== null && <a href={`${linkFor({ assignment_offset: String(view.assignment.navigation.previousOffset) })}#assignment-title`}>Anterior</a>}
+									{view.assignment.navigation.nextOffset !== null && <a href={`${linkFor({ assignment_offset: String(view.assignment.navigation.nextOffset) })}#assignment-title`}>Siguiente</a>}
+								</nav>
+							)}
+						</>
+					)}
+				</section>
+
 				<section class="panel" aria-labelledby="search-title">
 					<h2 id="search-title">Buscar paciente por documento</h2>
 					{searchError && <p class="message error" role="alert">{searchError}</p>}
