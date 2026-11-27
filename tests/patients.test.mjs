@@ -56,8 +56,9 @@ async function evaluate(path, names, token, actionResult, options = {}) {
 	if (options.script) {
 		code = content.match(/<script>([\s\S]*?)<\/script>/)[1];
 	} else if (path.endsWith('.astro')) {
+		// The VM executes server frontmatter, not Astro components or bundled styles.
 		const frontmatter = content.split('---')[1]
-			.replace(/^import .*\.astro';\r?$/gm, '')
+			.replace(/^import .*\.(?:astro|css)';\r?$/gm, '')
 			.replace('export const prerender', 'const prerender');
 		const imports = frontmatter.match(/^import .*;\r?$/gm) ?? [];
 		code = `${imports.join('\n')}\nexport async function render() {

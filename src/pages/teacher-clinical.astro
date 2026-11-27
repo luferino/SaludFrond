@@ -1,4 +1,5 @@
 ---
+import '../styles/record-filters.css';
 export const prerender = false;
 import Layout from '../layouts/Layout.astro';
 import { ApiError } from '../shared/apiClient';
@@ -171,15 +172,15 @@ const clinicalCarrier = clinicalFilterCarrier(searchParams);
   {!allowed ? <p role="alert">No tenés permiso para consultar el acceso clínico docente.</p> : <>
    {error && <p role="alert">{error}</p>}
    {filterError && <p role="alert">{filterError}</p>}
-   <form method="GET" aria-label="Filtrar asignaciones">
-    <label for="filter-patient">Paciente</label><input id="filter-patient" name="patient_id" value={filters.patient_id ?? ''} />
-    <label for="filter-student">Estudiante</label><input id="filter-student" name="student_id" value={filters.student_id ?? ''} />
-    <label for="filter-subject">Asignatura</label><input id="filter-subject" name="subject_id" value={filters.subject_id ?? ''} />
-    <label for="filter-group">Grupo académico</label><input id="filter-group" name="academic_group_id" value={filters.academic_group_id ?? ''} />
+   <form method="GET" aria-label="Filtrar asignaciones" class="record-filters">
+    <label for="filter-patient">Paciente<input id="filter-patient" name="patient_id" value={filters.patient_id ?? ''} /></label>
+    <label for="filter-student">Estudiante<input id="filter-student" name="student_id" value={filters.student_id ?? ''} /></label>
+    <label for="filter-subject">Asignatura<input id="filter-subject" name="subject_id" value={filters.subject_id ?? ''} /></label>
+    <label for="filter-group">Grupo académico<input id="filter-group" name="academic_group_id" value={filters.academic_group_id ?? ''} /></label>
     <input type="hidden" name="limit" value={pagination.limit} /><input type="hidden" name="offset" value="0" /><button type="submit">Filtrar</button>
    </form>
    {!error && !patients.length && <p>No hay pacientes asignados disponibles en esta página de tus contextos docentes.</p>}
-   {patients.length > 0 && <form method="GET">
+   {patients.length > 0 && <form method="GET" class="record-filters record-filters--selection">
     <input type="hidden" name="limit" value={pagination.limit} />
     <input type="hidden" name="offset" value={pagination.offset} />
     {Object.entries(filters).map(([key,value]) => <input type="hidden" name={key} value={value} />)}
@@ -204,14 +205,14 @@ const clinicalCarrier = clinicalFilterCarrier(searchParams);
      </li>)}</ul>
      : <p>No hay borradores de Endodoncia en esta lista reciente.</p>}
    </section>}
-   {selected && !error && !oralSurgeryEnabled && !hygieneEnabled && <form method="GET" class="clinical-filters" aria-label="Filtrar listas clínicas">
+   {selected && !error && !oralSurgeryEnabled && !hygieneEnabled && <form method="GET" class="clinical-filters record-filters" aria-label="Filtrar listas clínicas">
     <input type="hidden" name="assignment_id" value={selected.id} /><input type="hidden" name="limit" value={pagination.limit} /><input type="hidden" name="offset" value={pagination.offset} />{Object.entries(filters).map(([key,value]) => <input type="hidden" name={key} value={value} />)}
-    <label for="clinical-status">Estado</label><select id="clinical-status" name="status"><option value="">Todos</option><option value="draft" selected={shownFilters.status === 'draft'}>Borrador</option><option value="submitted" selected={shownFilters.status === 'submitted'}>Enviada</option><option value="validated" selected={shownFilters.status === 'validated'}>Validada</option></select>
-    <label for="clinical-date-from">Desde</label><input id="clinical-date-from" type="date" name="date_from" value={shownFilters.date_from} /><label for="clinical-date-to">Hasta</label><input id="clinical-date-to" type="date" name="date_to" value={shownFilters.date_to} /><label for="evolution-evaluation">Evaluación</label><input id="evolution-evaluation" name="evaluation_id" inputmode="numeric" value={shownFilters.evaluation_id} /><button type="submit">Aplicar filtros clínicos</button>
+    <label for="clinical-status">Estado<select id="clinical-status" name="status"><option value="">Todos</option><option value="draft" selected={shownFilters.status === 'draft'}>Borrador</option><option value="submitted" selected={shownFilters.status === 'submitted'}>Enviada</option><option value="validated" selected={shownFilters.status === 'validated'}>Validada</option></select></label>
+    <label for="clinical-date-from">Desde<input id="clinical-date-from" type="date" name="date_from" value={shownFilters.date_from} /></label><label for="clinical-date-to">Hasta<input id="clinical-date-to" type="date" name="date_to" value={shownFilters.date_to} /></label><label for="evolution-evaluation">Evaluación<input id="evolution-evaluation" name="evaluation_id" inputmode="numeric" value={shownFilters.evaluation_id} /></label><button type="submit">Aplicar filtros clínicos</button>
    </form>}
-   {selected && !error && oralSurgeryEnabled && <form method="GET" class="clinical-filters" aria-label="Filtrar borradores de Cirugía Oral">
+   {selected && !error && oralSurgeryEnabled && <form method="GET" class="clinical-filters record-filters" aria-label="Filtrar borradores de Cirugía Oral">
     <input type="hidden" name="assignment_id" value={selected.id} /><input type="hidden" name="limit" value={pagination.limit} /><input type="hidden" name="offset" value={pagination.offset} />{Object.entries(filters).map(([key,value]) => <input type="hidden" name={key} value={value} />)}
-    <label for="clinical-date-from">Desde</label><input id="clinical-date-from" type="date" name="date_from" value={shownFilters.date_from} /><label for="clinical-date-to">Hasta</label><input id="clinical-date-to" type="date" name="date_to" value={shownFilters.date_to} /><button type="submit">Aplicar filtros de fecha</button>
+    <label for="clinical-date-from">Desde<input id="clinical-date-from" type="date" name="date_from" value={shownFilters.date_from} /></label><label for="clinical-date-to">Hasta<input id="clinical-date-to" type="date" name="date_to" value={shownFilters.date_to} /></label><button type="submit">Aplicar filtros de fecha</button>
    </form>}
    {selected && !error && !filterError && oralSurgeryEnabled && <section aria-labelledby="oral-records-title">
     <h2 id="oral-records-title">Borradores de Cirugía Oral I de {selected.apellidos}, {selected.nombres}</h2>
@@ -262,11 +263,7 @@ const clinicalCarrier = clinicalFilterCarrier(searchParams);
 </Layout>
 <style>
  main { max-width: 64rem; margin: auto; overflow-wrap: anywhere; }
- form, section, [role="alert"] { padding: 1rem; margin: 1rem 0; border: 1px solid var(--line); background: var(--paper); border-radius: .65rem; }
- label { display: grid; gap: .5rem; }
- select { max-width: 100%; padding: .65rem; background: var(--field); color: var(--ink); border: 1px solid var(--field-line); }
- button { margin-top: 1rem; padding: .6rem 1rem; background: var(--rust); color: white; border: 1px solid var(--rust-deep); border-radius: .4rem; }
+ section, [role="alert"] { padding: 1rem; margin: 1rem 0; border: 1px solid var(--line); background: var(--paper); border-radius: .65rem; }
  a { color: var(--rust-deep); text-decoration: underline; }
  nav { display: flex; gap: 1.5rem; } li { padding: .5rem 0; }
- .clinical-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .5rem; }
 </style>

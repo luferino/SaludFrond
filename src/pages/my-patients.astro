@@ -1,4 +1,5 @@
 ---
+import '../styles/record-filters.css';
 export const prerender = false;
 
 import Layout from '../layouts/Layout.astro';
@@ -43,7 +44,7 @@ const pageLink = (value: number) => filteredHref(value);
 			<h1 id="assigned-title">Mis pacientes asignados</h1>
 			<p>Consulta los pacientes que tienes asignados actualmente.</p>
 		</header>
-  <form method="GET" action="/my-patients" aria-label="Filtrar asignaciones">
+  <form method="GET" action="/my-patients" aria-label="Filtrar asignaciones" class="record-filters">
    <label>Paciente <input name="patient_id" value={filters.patient_id ?? ''} /></label>
    <label>Estudiante (perfil) <input name="student_id" value={filters.student_id ?? ''} /></label>
    <label>Asignatura <input name="subject_id" value={filters.subject_id ?? ''} /></label>
@@ -57,6 +58,7 @@ const pageLink = (value: number) => filteredHref(value);
 		) : state === 'empty' ? (
 			<section class="notice" role="status"><h2>Sin pacientes asignados</h2><p>Cuando tengas asignaciones vigentes, aparecerán aquí.</p></section>
 		) : (
+				<div class="assignment-folder">
 				<ul class="assignments" aria-label="Pacientes asignados">
 					{items.map((row) => (
 						<li class="assignment-card">
@@ -65,10 +67,12 @@ const pageLink = (value: number) => filteredHref(value);
 								<span class="document">Documento: {row.documento}</span>
 								<span class="context">Asignatura <code>{row.subject_id}</code></span>
 								<span class="context">Grupo <code>{row.academic_group_id}</code></span>
+								<span class="record-action" aria-hidden="true">Abrir ficha →</span>
 							</a>
 						</li>
 					))}
 				</ul>
+			</div>
 		)}
 		{state !== 'denied' && state !== 'error' && (previousOffset !== null || nextOffset !== null) && (
 			<nav class="pagination" aria-label="Paginación">
@@ -85,12 +89,18 @@ const pageLink = (value: number) => filteredHref(value);
 	.intro p { margin: 0.75rem 0; color: var(--muted); }
 	.eyebrow { font: 0.65rem/1.6 Consolas, monospace; letter-spacing: 0.1em; text-transform: uppercase; }
 	h1 { margin: 0.5rem 0; font: 400 clamp(2rem, 3vw, 2.75rem)/1.15 var(--serif); }
-	.assignments { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 1rem; margin: 0; padding: 0; list-style: none; }
-	.assignment-card { min-width: 0; border: 1px solid var(--line); border-radius: 0 14px 14px 14px; background: var(--paper); }
-	.record-link { display: grid; gap: 0.5rem; height: 100%; padding: 1.25rem; }
-	.record-link:hover { background: var(--sage-soft); }
+	.assignment-folder { position: relative; margin-block-start: 2.5rem; padding: clamp(0.65rem, 3vw, 1.25rem); border: 1px solid var(--line); border-block-start: 5px solid var(--sage); border-radius: 0 12px 12px 12px; background: var(--sage-soft); }
+	.assignment-folder::before { content: ''; position: absolute; inset: -17px auto auto -1px; inline-size: min(45%, 14rem); block-size: 12px; border-radius: 8px 8px 0 0; background: var(--sage); pointer-events: none; }
+	.assignments { display: grid; gap: 0.65rem; margin: 0; padding: 0; list-style: none; }
+	.assignment-card { min-width: 0; }
+	.record-link { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.35rem 0.85rem; padding: 1rem; border: 1px solid var(--line); border-inline-start: 4px solid var(--sage); border-radius: 0 8px 8px 0; background: var(--paper); overflow-wrap: anywhere; text-decoration: none; }
+	.record-link:hover { border-color: var(--rust); }
+	.record-link:focus-visible { outline: 2px solid var(--rust-deep); outline-offset: 2px; }
+	.patient-name, .document { grid-column: 1 / -1; }
 	.patient-name { font: 1.4rem/1.25 var(--serif); }
-	.document, .context { color: var(--muted); }
+	.document, .context { color: var(--muted); font-size: 0.9rem; }
+	.record-action { grid-column: 1 / -1; justify-self: end; color: var(--rust-deep); font-weight: 600; text-decoration: underline; }
+	@media (max-width: 520px) { .record-link { grid-template-columns: minmax(0, 1fr); } .record-action { justify-self: start; } }
 	code { overflow-wrap: anywhere; font-size: 0.8em; }
 	.pagination { display: flex; justify-content: space-between; gap: 1rem; margin-top: 1.5rem; }
 	.pagination a { padding: 0.65rem 0.9rem; border-radius: 5px; background: var(--sage-soft); font-weight: 600; }
