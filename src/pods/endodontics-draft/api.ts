@@ -1,0 +1,132 @@
+import type { AstroCookies } from 'astro';
+import { ApiError, apiFetch } from '../../shared/apiClient';
+
+export { ApiError };
+
+export interface EndodonticsContextPair { subject_id: string; academic_group_id: string }
+export type EndodonticsContextDiscovery = { status: 'ok'; items: EndodonticsContextPair[] } | { status: 'forbidden' };
+export interface EndodonticsContext { patient_id: string; subject_id: string; academic_group_id: string }
+export type EndodonticsContent = Record<string, unknown>;
+export interface EndodonticsDraft {
+ id: string;
+ clinical_record_id: string;
+ patient_id: string;
+ author_id: string;
+ origin_student_habilitation_id: string;
+ origin_subject_id: string;
+ origin_group_id: string;
+ content: EndodonticsContent;
+ status: 'draft';
+ version: string;
+ created_at: string;
+ updated_at: string;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_ID = 9223372036854775807n;
+const PAIR_KEYS = ['subject_id', 'academic_group_id'];
+const DRAFT_KEYS = ['id', 'clinical_record_id', 'patient_id', 'author_id', 'origin_student_habilitation_id', 'origin_subject_id', 'origin_group_id', 'content', 'status', 'version', 'created_at', 'updated_at'];
+
+function record(value: unknown): value is Record<string, unknown> {
+ return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function exactKeys(value: Record<string, unknown>, keys: string[]): boolean {
+ return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+function uuid(value: unknown): value is string { return typeof value === 'string' && UUID.test(value); }
+function validId(value: unknown): value is string {
+ return typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= MAX_ID;
+}
+function iso(value: unknown): value is string {
+ return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+  && Number.isFinite(Date.parse(value));
+}
+function isJson(value: unknown, seen = new Set<object>()): boolean {
+ if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+ if (typeof value === 'number') return Number.isFinite(value);
+ if (typeof value !== 'object' || seen.has(value)) return false;
+ seen.add(value);
+ const valid = Array.isArray(value) ? value.every((item) => isJson(item, seen))
+  : record(value) && Object.values(value).every((item) => isJson(item, seen));
+ seen.delete(value);
+ return valid;
+}
+function validContent(value: unknown): value is EndodonticsContent {
+ return record(value) && isJson(value);
+}
+function validPair(value: unknown): value is EndodonticsContextPair {
+ return record(value) && exactKeys(value, PAIR_KEYS) && uuid(value.subject_id) && uuid(value.academic_group_id);
+}
+function validContext(value: EndodonticsContext): void {
+ if (!uuid(value.patient_id) || !uuid(value.subject_id) || !uuid(value.academic_group_id)) throw new Error('Endodontics context is invalid.');
+}
+function isDraft(value: unknown): value is EndodonticsDraft {
+ return record(value) && exactKeys(value, DRAFT_KEYS)
+  && validId(value.id) && validId(value.clinical_record_id) && validId(value.version)
+  && ['patient_id', 'author_id', 'origin_student_habilitation_id', 'origin_subject_id', 'origin_group_id'].every((key) => uuid(value[key]))
+  && validContent(value.content) && value.status === 'draft' && iso(value.created_at) && iso(value.updated_at);
+}
+function checkedDraft(value: unknown, expected: { id?: string; context?: EndodonticsContext }): EndodonticsDraft {
+ if (!isDraft(value)) throw new Error('Endodontics draft response is invalid.');
+ if (expected.id !== undefined && value.id !== expected.id) throw new Error('Endodontics draft id does not match the request.');
+ if (expected.context && (value.patient_id !== expected.context.patient_id || value.origin_subject_id !== expected.context.subject_id || value.origin_group_id !== expected.context.academic_group_id)) {
+  throw new Error('Endodontics draft context does not match the request.');
+ }
+ return value;
+}
+
+/** Active subject/group pairs for which the caller has an Endodontics assignment. */
+export async function listEndodonticsContexts(cookies: AstroCookies): Promise<EndodonticsContextDiscovery> {
+ let response: unknown;
+ try {
+  response = await apiFetch<unknown>('/endodontics-subjects/mine', { cookies });
+ } catch (error) {
+  if (error instanceof ApiError && error.status === 403) return { status: 'forbidden' };
+  throw error;
+ }
+ if (!record(response) || !exactKeys(response, ['items']) || !Array.isArray(response.items) || !response.items.every(validPair)) {
+  throw new Error('Endodontics context response is invalid.');
+ }
+ const seen = new Set<string>();
+ for (const item of response.items) {
+  const key = `${item.subject_id.toLowerCase()}|${item.academic_group_id.toLowerCase()}`;
+  if (seen.has(key)) throw new Error('Endodontics context response contains a duplicate pair.');
+  seen.add(key);
+ }
+ return { status: 'ok', items: response.items };
+}
+
+/** The backend returns at most the latest 50 visible drafts; no query parameters are supported. */
+export async function listEndodonticsDrafts(cookies: AstroCookies): Promise<EndodonticsDraft[]> {
+ const response = await apiFetch<unknown>('/endodontics-drafts', { cookies });
+ if (!record(response) || !exactKeys(response, ['items']) || !Array.isArray(response.items) || response.items.length > 50) {
+  throw new Error('Endodontics drafts response is invalid.');
+ }
+ return response.items.map((item) => checkedDraft(item, {}));
+}
+
+export async function getEndodonticsDraft(id: string, cookies: AstroCookies): Promise<EndodonticsDraft> {
+ if (!validId(id)) throw new Error('Endodontics draft id is invalid.');
+ return checkedDraft(await apiFetch<unknown>(`/endodontics-drafts/${id}`, { cookies }), { id });
+}
+
+export async function createEndodonticsDraft(input: EndodonticsContext & { content: unknown }, cookies: AstroCookies): Promise<EndodonticsDraft> {
+ const context = { patient_id: input.patient_id, subject_id: input.subject_id, academic_group_id: input.academic_group_id };
+ validContext(context);
+ if (!validContent(input.content)) throw new Error('Endodontics content must be a JSON object.');
+ const result = await apiFetch<unknown>('/endodontics-drafts', {
+  method: 'POST', body: { ...context, content: input.content }, cookies,
+ });
+ return checkedDraft(result, { context });
+}
+
+/** Complete replacement guarded by the exact version string; conflicts propagate unchanged and are never retried. */
+export async function replaceEndodonticsDraft(id: string, expectedVersion: string, content: unknown, cookies: AstroCookies): Promise<EndodonticsDraft> {
+ if (!validId(id) || !validId(expectedVersion)) throw new Error('Endodontics draft id or version is invalid.');
+ if (!validContent(content)) throw new Error('Endodontics content must be a JSON object.');
+ const result = checkedDraft(await apiFetch<unknown>(`/endodontics-drafts/${id}`, {
+  method: 'PATCH', body: { expected_version: expectedVersion, content }, cookies,
+ }), { id });
+ if (BigInt(result.version) <= BigInt(expectedVersion)) throw new Error('Endodontics replacement could not be confirmed.');
+ return result;
+}
