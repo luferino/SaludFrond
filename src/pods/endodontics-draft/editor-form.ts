@@ -1,4 +1,4 @@
-import { createEndodonticsEditorFieldDescriptors, replaceEndodonticsEditorContent, type FieldEdit } from './editor-content.ts';
+import { createEndodonticsEditorContent, createEndodonticsEditorFieldDescriptors, replaceEndodonticsEditorContent, type EditorFieldDescriptor, type FieldEdit } from './editor-content.ts';
 
 type FormResult = { ok: true; fields: Record<string, FieldEdit> } | { ok: false; error: string };
 const invalid: FormResult = { ok: false, error: 'Diagnostic form fields are invalid.' };
@@ -86,4 +86,91 @@ export function convertEndodonticsFormFields(input: unknown): FormResult {
  }
  if (!replaceEndodonticsEditorContent({}, edits).ok) return invalid;
  return { ok: true, fields: edits };
+}
+
+/** Hidden form marker that identifies the native diagnostic form version; its absence means the form is not ours. */
+export const ENDODONTICS_FORM_MARKER = '__form';
+export const ENDODONTICS_FORM_VERSION = 'endodontics-diagnostic-v1';
+const ANSWER_VALUES = ['true', 'false', 'null'];
+const INTEGER_TEXT = /^(0|[1-9][0-9]*)$/;
+const lf = (value: string): string => value.replaceAll('\r\n', '\n');
+
+function originalAt(content: Record<string, unknown>, path: string): unknown {
+ const parts = path.split('.');
+ const key = parts.pop() as string;
+ const parent = parts.length ? content[parts[0]] : content;
+ if (typeof parent !== 'object' || parent === null || Array.isArray(parent) || !Object.hasOwn(parent, key)) return undefined;
+ return (parent as Record<string, unknown>)[key];
+}
+
+type Decision = { ok: false } | { ok: true; edit?: FieldEdit };
+/** Compare one control's submitted value with what it rendered for the snapshot; emit an edit only when they differ. */
+function decide(field: EditorFieldDescriptor, original: unknown, submitted: string[]): Decision {
+ const keep: Decision = { ok: true };
+ const set = (value: unknown): Decision => ({ ok: true, edit: { state: 'set', value } });
+ if ((field.kind === 'text' || field.kind === 'integer' || field.kind === 'enum') && submitted.length !== 1) return { ok: false };
+ if (field.kind === 'text') {
+  const next = lf(submitted[0]);
+  const rendered = typeof original === 'string' ? lf(original) : '';
+  if (next === rendered) return keep;
+  return set(next === '' ? null : next);
+ }
+ if (field.kind === 'integer') {
+  const text = submitted[0];
+  const rendered = typeof original === 'number' ? String(original) : '';
+  if (text === rendered) return keep;
+  if (text === '') return set(null);
+  if (!INTEGER_TEXT.test(text)) return { ok: false };
+  return set(Number(text));
+ }
+ if (field.kind === 'enum') {
+  const text = submitted[0];
+  if (text !== '' && !(field.options ?? []).includes(text)) return { ok: false };
+  const rendered = typeof original === 'string' ? original : '';
+  if (text === rendered) return keep;
+  return set(text === '' ? null : text);
+ }
+ if (field.kind === 'answer') {
+  if (submitted.length === 0) return keep;
+  if (submitted.length !== 1 || !ANSWER_VALUES.includes(submitted[0])) return { ok: false };
+  const rendered = original === true ? 'true' : original === false ? 'false' : original === null ? 'null' : '';
+  if (submitted[0] === rendered) return keep;
+  return set(submitted[0] === 'true' ? true : submitted[0] === 'false' ? false : null);
+ }
+ const options = field.options ?? [];
+ if (new Set(submitted).size !== submitted.length || submitted.some((item) => !options.includes(item))) return { ok: false };
+ const rendered = Array.isArray(original) ? original : [];
+ const same = rendered.length === submitted.length && rendered.every((item) => submitted.includes(item as string));
+ if (same) return keep;
+ return set(options.filter((option) => submitted.includes(option)));
+}
+
+/**
+ * Pure native diff: compares each submitted control with the authorized snapshot the form was rendered from and returns only
+ * the changed fields as explicit FieldEdits. Missing marker, unknown or duplicate names, missing text/integer/enum controls and
+ * values outside declared options fail safely; the result is validated through the replacement codec.
+ */
+export function diffEndodonticsNativeForm(snapshotContent: unknown, formData: unknown): FormResult {
+ const snapshot = createEndodonticsEditorContent(snapshotContent);
+ if (!snapshot.ok || typeof FormData === 'undefined' || !(formData instanceof FormData)) return invalid;
+ const submitted = new Map<string, string[]>();
+ let markers = 0;
+ for (const [name, value] of formData.entries()) {
+  if (typeof value !== 'string') return invalid;
+  if (name === ENDODONTICS_FORM_MARKER) {
+   if (value !== ENDODONTICS_FORM_VERSION) return invalid;
+   markers++;
+   continue;
+  }
+  if (!byPath.has(name)) return invalid;
+  submitted.set(name, [...(submitted.get(name) ?? []), value]);
+ }
+ if (markers !== 1) return invalid;
+ const edits: Record<string, FieldEdit> = {};
+ for (const field of descriptors) {
+  const decision = decide(field, originalAt(snapshot.content, field.path), submitted.get(field.path) ?? []);
+  if (!decision.ok) return invalid;
+  if (decision.edit) edits[field.path] = decision.edit;
+ }
+ return replaceEndodonticsEditorContent(snapshot.content, edits).ok ? { ok: true, fields: edits } : invalid;
 }
