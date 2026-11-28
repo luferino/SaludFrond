@@ -34,6 +34,8 @@ import { HYGIENE_FORM_FIELDS, HYGIENE_MARK_FIELDS, handleCreateHygieneDraft, han
 import { handleDeclareHygieneConsent } from '../pods/hygiene-preventive-draft/actions/consent';
 import { handleCreateHygieneProcedure, handleDeleteHygieneProcedure, handleUpdateHygieneProcedure } from '../pods/hygiene-preventive-draft/actions/procedures';
 import { handleApproveHygieneProcedure } from '../pods/hygiene-preventive-draft/actions/approval';
+import { handleCreateEndodonticsDraft } from '../pods/endodontics-draft/actions/create';
+import { handleSaveEndodonticsNativeForm } from '../pods/endodontics-draft/actions/save';
 
 const UUID_INPUT = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 const ID_INPUT = z.string().regex(/^[1-9]\d{0,18}$/);
@@ -42,6 +44,17 @@ const LIST_COORDINATE_INPUTS = {
  list_patient_id: UUID_INPUT.optional(), list_student_id: UUID_INPUT.optional(),
  list_subject_id: UUID_INPUT.optional(), list_academic_group_id: UUID_INPUT.optional(),
 };
+
+// Raw form entries as an exact-key record for handlers that reject unknown keys. A repeated or non-text entry yields an empty
+// record, which such handlers reject. Null prototype keeps a crafted `__proto__` entry as a real key, never as a prototype change.
+function strictFormRecord(form: FormData): Record<string, unknown> {
+	const record: Record<string, unknown> = Object.create(null);
+	for (const [name, value] of form.entries()) {
+		if (typeof value !== 'string' || Object.hasOwn(record, name)) return {};
+		record[name] = value;
+	}
+	return record;
+}
 
 export const server = {
 	recordTeacherConsent: defineAction({
@@ -286,6 +299,14 @@ export const server = {
 			...Object.fromEntries(PRACTICAL_EVALUATION_FORM_FIELDS.map((name) => [name, z.string().optional()])),
 		}).strict(),
 		handler: handleCorrectPracticalEvaluation,
+	}),
+	createEndodonticsDraft: defineAction({
+		accept: 'form',
+		handler: (form: FormData, context) => handleCreateEndodonticsDraft(strictFormRecord(form), context),
+	}),
+	saveEndodonticsDraft: defineAction({
+		accept: 'form',
+		handler: handleSaveEndodonticsNativeForm,
 	}),
 	enableHygieneSubject: defineAction({
 		accept: 'form',

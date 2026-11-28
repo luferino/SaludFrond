@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { loadRegisteredActions } from './helpers/clinical-form-submit.mjs';
 
 const root = new URL('../', import.meta.url);
 const patient = 'a1b2c3d4-e5f6-4890-abcd-ef0123456789';
@@ -21,7 +22,7 @@ const token = `header.${Buffer.from(JSON.stringify({ sub: author, role: 'estudia
 
 async function harness({ snapshot = { status: 'visible', draft, lock: 'open', canEdit: true }, patchResult, patchErrorStatus, networkError = false } = {}) {
  const calls = { snapshots: [], patches: [] };
- const sandbox = vm.createContext({ BigInt, Set, Date, URLSearchParams, atob });
+ const sandbox = vm.createContext({ BigInt, Set, Date, URLSearchParams, atob, FormData });
  const cache = new Map();
  async function compile(file) {
   if (cache.has(file)) return cache.get(file);
@@ -55,7 +56,29 @@ async function harness({ snapshot = { status: 'visible', draft, lock: 'open', ca
  const module = await compile(new URL('src/pods/endodontics-draft/actions/save.ts', root).href);
  await module.evaluate();
  const cookies = { get: () => ({ value: token }) };
- return { save: module.namespace.handleSaveEndodonticsDraft, calls, cookies };
+ const descriptors = (await compile(new URL('src/pods/endodontics-draft/editor-content.ts', root).href)).namespace.createEndodonticsEditorFieldDescriptors();
+ return { save: module.namespace.handleSaveEndodonticsDraft, saveNative: module.namespace.handleSaveEndodonticsNativeForm, descriptors, calls, cookies };
+}
+
+// Browser-shaped native wire for the rendered diagnostic form: every descriptor control is present; answers send only the checked radio.
+const valueAt = (content, path) => {
+ const [section, key] = path.includes('.') ? path.split('.') : ['', path];
+ const parent = section ? content[section] : content;
+ return parent && typeof parent === 'object' && Object.hasOwn(parent, key) ? parent[key] : undefined;
+};
+function nativeForm(descriptors, content, { changes = {}, meta = { draft_id: '8', assignment_id: '15', expected_version: '7' }, omit = [], extra = [] } = {}) {
+ const form = new FormData();
+ form.append('__form', 'endodontics-diagnostic-v1');
+ for (const [name, value] of Object.entries(meta)) form.append(name, value);
+ for (const field of descriptors) {
+  const value = Object.hasOwn(changes, field.path) ? changes[field.path] : valueAt(content, field.path);
+  if (field.kind === 'list') for (const option of Array.isArray(value) ? value : []) form.append(field.path, option);
+  else if (field.kind === 'answer') { if (value === true || value === false || value === null) form.append(field.path, String(value)); }
+  else form.append(field.path, value === undefined || value === null ? '' : String(value));
+ }
+ for (const name of omit) form.delete(name);
+ for (const [name, value] of extra) form.append(name, value);
+ return form;
 }
 
 const input = { draft_id: '8', assignment_id: '15', expected_version: '7', edits: { 'pain.intensity': { state: 'set', value: 0 }, 'pain.location': { state: 'untouched' } } };
@@ -108,4 +131,66 @@ test('refuses a stale snapshot or non-editable lock without issuing a patch', as
   assert.equal(result.outcome, snapshot.draft.version === '8' ? 'conflict' : snapshot.lock === 'closed' ? 'rejected' : 'uncertain');
   assert.equal(h.calls.patches.length, 0);
  }
+});
+
+test('native form: an untouched submit reads one snapshot, sends no PATCH and reports no change', async () => {
+ const h = await harness();
+ const result = await h.saveNative(nativeForm(h.descriptors, draft.content), { cookies: h.cookies });
+ assert.equal(JSON.stringify(result), JSON.stringify({ success: true, id: '8', assignment_id: '15', version: '7', changed: false }));
+ assert.equal(h.calls.snapshots.length, 1);
+ assert.equal(h.calls.patches.length, 0);
+});
+
+test('native form: one typed change diffs the same snapshot and sends exactly one PATCH with the exact version', async () => {
+ const h = await harness();
+ const result = await h.saveNative(nativeForm(h.descriptors, draft.content, { changes: { 'pain.location': 'new' } }), { cookies: h.cookies });
+ assert.equal(result.success, true);
+ assert.equal(result.changed, true);
+ assert.equal(h.calls.snapshots.length, 1);
+ assert.equal(h.calls.patches.length, 1);
+ assert.equal(JSON.stringify(h.calls.patches[0].slice(0, 2)), JSON.stringify(['8', '7']));
+ assert.equal(JSON.stringify(h.calls.patches[0][2]), JSON.stringify({ pain: { intensity: 0, location: 'new' }, teacher_observations: 'keep', private_key: false }));
+});
+
+test('native form strips only allowlisted meta fields and rejects every other unknown, duplicate, missing or non-editable entry without a PATCH', async () => {
+ for (const options of [
+  { extra: [['surprise', 'x']] }, { extra: [['draft_id', '8']] }, { omit: ['expected_version'] },
+  { extra: [['teacher_observations', 'edited']] }, { omit: ['__form'] }, { extra: [['pain.intensity', '7']] },
+  { meta: { draft_id: '8', assignment_id: '15' } },
+ ]) {
+  const h = await harness();
+  const result = await h.saveNative(nativeForm(h.descriptors, draft.content, options), { cookies: h.cookies });
+  assert.equal(result.success, false, JSON.stringify(options));
+  assert.equal(h.calls.patches.length, 0, JSON.stringify(options));
+ }
+});
+
+test('native form keeps submitted values for conflict, uncertain and known rejection outcomes and never retries', async () => {
+ for (const [patchErrorStatus, networkError, outcome] of [[409, false, 'conflict'], [undefined, true, 'uncertain'], [422, false, 'rejected']]) {
+  const h = await harness({ patchErrorStatus, networkError });
+  const result = await h.saveNative(nativeForm(h.descriptors, draft.content, { changes: { 'pain.location': 'new' } }), { cookies: h.cookies });
+  assert.equal(result.success, false);
+  assert.equal(result.outcome, outcome);
+  assert.equal(result.submitted.pain.location, 'new');
+  assert.equal(h.calls.patches.length, 1);
+ }
+});
+
+test('native form refuses a stale snapshot as a conflict without a PATCH and keeps the submitted values', async () => {
+ const h = await harness({ snapshot: { status: 'visible', draft: { ...draft, version: '8' }, lock: 'open', canEdit: true } });
+ const result = await h.saveNative(nativeForm(h.descriptors, draft.content, { changes: { 'pain.location': 'new' } }), { cookies: h.cookies });
+ assert.equal(result.outcome, 'conflict');
+ assert.equal(result.submitted.pain.location, 'new');
+ assert.equal(h.calls.patches.length, 0);
+});
+
+test('existing Oral Surgery registrations keep their handlers, form transport and strict input', async () => {
+ const { server, importModule } = await loadRegisteredActions(async () => Response.json({}));
+ const drafts = await importModule('src/pods/oral-surgery-draft/actions/drafts.ts');
+ assert.equal(server.createOralSurgeryDraft.accept, 'form');
+ assert.equal(server.createOralSurgeryDraft.handler, drafts.handleCreateOralSurgeryDraft);
+ assert.equal(server.updateOralSurgeryDraft.handler, drafts.handleUpdateOralSurgeryDraft);
+ const base = { id: '1', expected_version: '1', assignment_id: '2', limit: '50', offset: '0' };
+ assert.equal(server.updateOralSurgeryDraft.input.safeParse(base).success, true);
+ assert.equal(server.updateOralSurgeryDraft.input.safeParse({ ...base, unknown: 'x' }).success, false);
 });
