@@ -15,8 +15,12 @@ const assignment = { id: '15', patient_id: patient, subject_id: subject, academi
 
 function tokenFor(claims) { return `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`; }
 
-async function harness({ pages = [], discovery = { status: 'ok', items: [{ subject_id: subject, academic_group_id: group }] }, create, token = tokenFor({ sub: student, role: 'estudiante', permissions: ['endodontics-drafts:write'], exp: Math.floor(Date.now() / 1000) + 3600, iat: 1 }) } = {}) {
- const calls = { pages: [], creates: [] };
+/**
+ * `transport` runs the real `api.ts` (its response validation included) behind a path-routed `apiFetch` stub instead of
+ * replacing `createEndodonticsDraft`; `transport.draft` is the POST response body and `calls.posts` records each POST.
+ */
+async function harness({ pages = [], discovery = { status: 'ok', items: [{ subject_id: subject, academic_group_id: group }] }, create, transport, token = tokenFor({ sub: student, role: 'estudiante', permissions: ['endodontics-drafts:write'], exp: Math.floor(Date.now() / 1000) + 3600, iat: 1 }) } = {}) {
+ const calls = { pages: [], creates: [], posts: [] };
  const sandbox = vm.createContext({ BigInt, Set, Date, URLSearchParams, atob });
  const cache = new Map();
  async function compile(file) {
@@ -29,12 +33,17 @@ async function harness({ pages = [], discovery = { status: 'ok', items: [{ subje
    if (specifier === 'astro') return new vm.SyntheticModule([], function () {}, { context: sandbox });
    if (specifier.endsWith('/shared/apiClient')) return new vm.SyntheticModule(['ApiError', 'apiFetch'], function () {
     this.setExport('ApiError', class ApiError extends Error { constructor(status, message = 'error') { super(message); this.status = status; } });
-    this.setExport('apiFetch', async () => { throw new Error('Unexpected API fetch'); });
+    this.setExport('apiFetch', async (path, init = {}) => {
+     if (!transport) throw new Error('Unexpected API fetch');
+     if (path === '/endodontics-subjects/mine' && !init.method) return { items: discovery.items };
+     if (path === '/endodontics-drafts' && init.method === 'POST') { calls.posts.push(init.body); return transport.draft; }
+     throw new Error(`Unexpected API fetch ${init.method ?? 'GET'} ${path}`);
+    });
    }, { context: sandbox });
    if (specifier.endsWith('/patient-assignment/api')) return new vm.SyntheticModule(['listAssignedPatients'], function () {
     this.setExport('listAssignedPatients', async (page) => { calls.pages.push(page); return { items: pages.shift() ?? [] }; });
    }, { context: sandbox });
-   if (['../api', './api'].includes(specifier) && parent.identifier.includes('/endodontics-draft/')) return new vm.SyntheticModule(['listEndodonticsContexts', 'createEndodonticsDraft'], function () {
+   if (!transport && ['../api', './api'].includes(specifier) && parent.identifier.includes('/endodontics-draft/')) return new vm.SyntheticModule(['listEndodonticsContexts', 'createEndodonticsDraft'], function () {
     this.setExport('listEndodonticsContexts', async () => discovery);
     this.setExport('createEndodonticsDraft', async (input) => { calls.creates.push(input); if (create instanceof Error) throw create; return create ?? { id: '8' }; });
    }, { context: sandbox });
@@ -56,6 +65,26 @@ test('creates one empty draft from the confirmed active assignment and returns r
  });
  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.creates)), [{ patient_id: patient, subject_id: subject, academic_group_id: group, content: {} }]);
  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.pages)), [{ limit: 100, offset: 0 }]);
+});
+
+test('confirms a create only after the real transport validates the response context, never repeating the POST', async () => {
+ const draft = (overrides = {}) => ({
+  id: '8', clinical_record_id: '9', patient_id: patient, author_id: student, origin_student_habilitation_id: '99999999-8888-4777-8666-555555555555',
+  origin_subject_id: subject, origin_group_id: group, content: {}, status: 'draft', version: '1',
+  created_at: '2026-11-06T12:00:00.000Z', updated_at: '2026-11-06T12:00:00.000Z', ...overrides,
+ });
+ const ok = await harness({ pages: [[assignment]], transport: { draft: draft() } });
+ assert.deepEqual(JSON.parse(JSON.stringify(await ok.handle({ assignment_id: '15' }, { cookies: ok.cookies }))), {
+  success: true, id: '8', assignment_id: '15', patient_id: patient, subject_id: subject, academic_group_id: group,
+ });
+ assert.deepEqual(JSON.parse(JSON.stringify(ok.calls.posts)), [{ patient_id: patient, subject_id: subject, academic_group_id: group, content: {} }]);
+ const other = '33333333-4444-4555-8666-777777777777';
+ for (const [name, overrides] of [['patient', { patient_id: other }], ['subject', { origin_subject_id: other }], ['group', { origin_group_id: other }], ['malformed', { version: 1 }]]) {
+  const h = await harness({ pages: [[assignment]], transport: { draft: draft(overrides) } });
+  const result = await h.handle({ assignment_id: '15' }, { cookies: h.cookies });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { success: false, outcome: 'uncertain', error: 'The draft creation could not be confirmed. Check the assignment before attempting another creation.' }, name);
+  assert.equal(h.calls.posts.length, 1, `${name}: exactly one POST, no retry`);
+ }
 });
 
 test('rejects extra or malformed inputs, missing assignments, and nonmatching discovered context without writing', async () => {
