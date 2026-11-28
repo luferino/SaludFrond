@@ -2,6 +2,16 @@
 export type FieldEdit<T = unknown> = { state: 'untouched' } | { state: 'set'; value: T };
 export type EditorResult<T> = { ok: true; content: T; fields?: Record<string, FieldEdit> } | { ok: false; error: string };
 
+export type EditorFieldDescriptor = Readonly<{
+ path: string;
+ kind: 'text' | 'answer' | 'enum' | 'list' | 'integer';
+ nullable: boolean;
+ options?: readonly string[];
+ min?: number;
+ max?: number;
+ order: number;
+ group: string;
+}>;
 type Rule = { nullable?: boolean } & (
  | { kind: 'text' }
  | { kind: 'answer' }
@@ -47,6 +57,19 @@ add('radiography', 'periapical', list(periapical));
 fields.probable_diagnosis = list(diagnosis);
 fields.proposed_plan = list(plan);
 const editablePaths = Object.keys(fields).filter((path) => path !== 'teacher_observations');
+const fieldDescriptors: readonly EditorFieldDescriptor[] = Object.freeze(editablePaths.map((path, order) => {
+ const rule = fields[path];
+ const descriptor: EditorFieldDescriptor = {
+  path, kind: rule.kind, nullable: rule.nullable === true, order,
+  group: path.includes('.') ? path.split('.')[0] : 'general',
+  ...('values' in rule ? { options: Object.freeze([...rule.values]) } : {}),
+  ...(rule.kind === 'integer' ? { min: rule.min, max: rule.max } : {}),
+ };
+ return Object.freeze(descriptor);
+}));
+
+/** Read-only metadata derived from the codec schema; non-editable observations are omitted. */
+export function createEndodonticsEditorFieldDescriptors(): readonly EditorFieldDescriptor[] { return fieldDescriptors; }
 
 function record(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function safeJson(value: unknown, seen = new Set<object>()): boolean {
