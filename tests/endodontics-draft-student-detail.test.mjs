@@ -96,6 +96,15 @@ test('rejects a different JWT author or mismatched assignment context without re
  }
 });
 
+test('a draft response for a different id is uncertain and stops before any scope or report read', async () => {
+ const h = await harness({ draftValue: { ...draft, id: '999' } });
+ const result = await h.load(draftId, assignmentId, h.cookies);
+ assert.deepEqual(JSON.parse(JSON.stringify(result)), { status: 'uncertain' });
+ assert.deepEqual(h.calls.drafts, [draftId]);
+ assert.deepEqual(h.calls.pages, []);
+ assert.deepEqual(h.calls.reports, []);
+});
+
 test('closed reports and malformed or unexpected lock states never yield an editable model', async () => {
  for (const options of [
   { report: { draft_id: draftId, status: 'closed' } },
