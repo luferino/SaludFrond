@@ -102,7 +102,7 @@ async function renderPage(scenario = {}) {
   permissions = READ_WRITE, contexts = { status: 'ok', items: [PAIR] }, drafts = [], url = LIST_URL, actionResults = {},
   assignments = [assignment(), otherAssignment()], oralContexts = [], oralDrafts = [], method = 'GET',
  } = scenario;
- const calls = { contexts: 0, drafts: 0, kinesiologyLists: 0, oralLists: 0 };
+ const calls = { assignmentLists: 0, contexts: 0, drafts: 0, kinesiologyLists: 0, oralLists: 0 };
  let redirectStatus;
  const actionNames = new Map();
  const action = (name) => {
@@ -144,6 +144,7 @@ async function renderPage(scenario = {}) {
   ...runtime,
   actions, Layout: null, ApiError: FakeApiError, decodeJwt: () => actor,
   listAssignedPatients: async (pageRequest) => {
+   calls.assignmentLists += 1;
    if (assignments instanceof Error) throw assignments;
    return { items: assignments, limit: pageRequest.limit, offset: pageRequest.offset };
   },
@@ -262,18 +263,29 @@ test('create form exists only with the write grant and posts exactly assignment_
  assert.doesNotMatch(reader, /id="new-endodontics-draft"/);
 });
 
-test('a confirmed create on POST redirects with 303 to the new draft before any read, even when discovery fails afterwards', async () => {
+test('a confirmed create on POST redirects with 303 to the new draft before any read, whichever assignment it names', async () => {
  const data = { success: true, id: '31', assignment_id: ASSIGNMENT_ID, patient_id: ids.patient, subject_id: ids.subject, academic_group_id: ids.group };
- const noReads = { contexts: 0, drafts: 0, kinesiologyLists: 0, oralLists: 0 };
+ const noReads = { assignmentLists: 0, contexts: 0, drafts: 0, kinesiologyLists: 0, oralLists: 0 };
  for (const contexts of [{ status: 'ok', items: [PAIR] }, { status: 'ok', items: [] }, new Error('discovery offline')]) {
   const result = await renderPage({ method: 'POST', url: `${LIST_URL}&extra=SECRET`, actionResults: { createEndodonticsDraft: { data } }, contexts });
   assert.equal(result.html, `REDIRECT:/endodontics-drafts/31?assignment_id=${ASSIGNMENT_ID}`);
   assert.equal(result.redirectStatus, 303);
   assert.deepEqual(result.calls, noReads);
  }
- // A success reported for another assignment is not followed from this page, and a GET never acts on an action result.
+ // A success naming another assignment is still a trusted server result: it redirects to that draft, with no read.
  const otherAssignment = await renderPage({ method: 'POST', actionResults: { createEndodonticsDraft: { data: { ...data, assignment_id: '18' } } } });
- assert.doesNotMatch(otherAssignment.html, /^REDIRECT:/);
+ assert.equal(otherAssignment.html, 'REDIRECT:/endodontics-drafts/31?assignment_id=18');
+ assert.equal(otherAssignment.redirectStatus, 303);
+ assert.deepEqual(otherAssignment.calls, noReads);
+ // A non-canonical id or assignment_id cannot be followed safely: it settles like an uncertain create, with no read.
+ const consultation = `REDIRECT:/my-patients/${ASSIGNMENT_ID}?limit=50&offset=0&endodontics_create=uncertain`;
+ for (const malformed of [{ id: '031' }, { id: 'x' }, { assignment_id: '031' }, { assignment_id: 'x' }]) {
+  const result = await renderPage({ method: 'POST', actionResults: { createEndodonticsDraft: { data: { ...data, ...malformed } } } });
+  assert.equal(result.html, consultation, JSON.stringify(malformed));
+  assert.equal(result.redirectStatus, 303, JSON.stringify(malformed));
+  assert.deepEqual(result.calls, noReads, JSON.stringify(malformed));
+ }
+ // A GET never acts on an action result.
  const get = await renderPage({ actionResults: { createEndodonticsDraft: { data } } });
  assert.doesNotMatch(get.html, /^REDIRECT:/);
 });
@@ -284,7 +296,7 @@ test('uncertain create responds to POST with 303 to a consultation GET even if d
   actionResults, contexts: new Error('discovery offline') });
  assert.equal(result.redirectStatus, 303);
  assert.equal(result.html, 'REDIRECT:/my-patients/17?limit=25&offset=25&date_from=2026-11-01&endodontics_create=uncertain');
- assert.deepEqual(result.calls, { contexts: 0, drafts: 0, kinesiologyLists: 0, oralLists: 0 });
+ assert.deepEqual(result.calls, { assignmentLists: 0, contexts: 0, drafts: 0, kinesiologyLists: 0, oralLists: 0 });
 });
 
 test('the consultation GET and its reload show the recent list but no immediate Endodontics retry', async () => {
@@ -330,7 +342,7 @@ test('the consultation notice stays when the assignment itself could not be load
 
 test('an uncertain create with invalid list parameters still leaves the POST response with 303 and safe defaults', async () => {
  const actionResults = { createEndodonticsDraft: { data: { success: false, outcome: 'uncertain', error: 'ENGLISH-INTERNAL' } } };
- const noReads = { contexts: 0, drafts: 0, kinesiologyLists: 0, oralLists: 0 };
+ const noReads = { assignmentLists: 0, contexts: 0, drafts: 0, kinesiologyLists: 0, oralLists: 0 };
  for (const [url, expected] of [
   ['/my-patients/17?limit=abc&offset=0', 'REDIRECT:/my-patients/17?limit=50&offset=0&endodontics_create=uncertain'],
   ['/my-patients/17?limit=25&offset=25&evaluation_id=abc', 'REDIRECT:/my-patients/17?limit=25&offset=25&endodontics_create=uncertain'],
