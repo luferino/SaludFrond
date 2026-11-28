@@ -10,7 +10,7 @@ The API pod validates transport DTOs. The student context resolver and create ha
 - `POST /endodontics-drafts` sends `{ patient_id, subject_id, academic_group_id, content }` and receives a `DraftRow`.
 - `PATCH /endodontics-drafts/:id` sends `{ expected_version, content }` as a complete content replacement. Version strings are never converted to numbers or retried; HTTP errors, including 409, remain typed `ApiError`s.
 
-A `DraftRow` has the backend's exact metadata keys, decimal-string `id`, `clinical_record_id`, and `version`, UUID identity/context fields, `status: "draft"`, ISO timestamps, and an intact JSON-object `content`. This transport validates that content is JSON but intentionally does not impose the clinical field schema; exact clinical validation belongs to the editor slice.
+A `DraftRow` has the backend's exact metadata keys, decimal-string `id`, `clinical_record_id`, and `version`, UUID identity/context fields, `status: "draft"`, ISO timestamps, and an intact JSON-object `content`. This transport validates that content is JSON but intentionally does not impose the clinical field schema; exact clinical validation belongs to the editor slice. "JSON" here means a value that serialization would send unchanged: plain objects (including null-prototype ones) and dense plain arrays of strings, booleans, finite numbers and `null`. Content is rejected before any request when it contains built-ins or class instances (`Date`, `Map`, `Set`, `RegExp`), an inherited `toJSON`, sparse or decorated arrays, accessors, non-enumerable or symbol keys, or an own `__proto__` key. Descriptors are read directly, so getters never run. The same rule applies to response content.
 
 ## Student assignment context and create
 

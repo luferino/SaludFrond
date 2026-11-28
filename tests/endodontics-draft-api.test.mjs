@@ -97,6 +97,34 @@ test('creates once with exact context and untouched JSON content', async () => {
  assert.equal(invalid.requests.length, 0);
 });
 
+test('rejects content that JSON cannot round-trip unchanged before any create or replace request', async () => {
+ class Note { constructor() { this.text = 'x'; } }
+ let getterReads = 0;
+ const withGetter = Object.defineProperty({}, 'pain', { enumerable: true, get: () => { getterReads += 1; return 1; } });
+ const withHiddenKey = Object.defineProperty({}, 'pain', { enumerable: false, value: 1 });
+ const arrayWithExtraKey = Object.assign([1, 2], { note: 'x' });
+ class List extends Array {}
+ const nonJson = [
+  ['Date', { taken_at: new Date(timestamp) }], ['Map', { answers: new Map() }], ['Set', { answers: new Set() }], ['RegExp', { pattern: /x/ }],
+  ['class instance', { note: new Note() }], ['inherited toJSON', { pain: Object.create({ toJSON: () => 'changed' }) }],
+  ['sparse array', { list: [1, , 3] }], ['array extra key', { list: arrayWithExtraKey }], ['array subclass', { list: List.from([1]) }],
+  ['accessor', withGetter], ['non-enumerable key', withHiddenKey], ['symbol key', { [Symbol('x')]: 1 }], ['own __proto__ key', JSON.parse('{"__proto__":{"polluted":true}}')],
+ ];
+ for (const [name, value] of nonJson) {
+  const create = await harness();
+  await assert.rejects(create.api.createEndodonticsDraft({ patient_id: patient, subject_id: subject, academic_group_id: group, content: value }, create.cookies), /JSON object/, name);
+  assert.equal(create.requests.length, 0, name);
+  const replace = await harness();
+  await assert.rejects(replace.api.replaceEndodonticsDraft('1', '3', value, replace.cookies), /JSON object/, name);
+  assert.equal(replace.requests.length, 0, name);
+ }
+ assert.equal(getterReads, 0, 'validation reads descriptors, never getters');
+ const nullPrototype = Object.assign(Object.create(null), { pain: { intensity: 2 }, list: [null, 'a', { b: false }] });
+ const accepted = await harness([{ body: row({ id: '1', version: '4' }) }]);
+ await accepted.api.replaceEndodonticsDraft('1', '3', nullPrototype, accepted.cookies);
+ assert.deepEqual(accepted.requests[0].body, { expected_version: '3', content: { pain: { intensity: 2 }, list: [null, 'a', { b: false }] } });
+});
+
 test('replaces complete content with exact expected version without numeric conversion or retry', async () => {
  const h = await harness([{ body: row({ version: '4' }) }]);
  const result = await h.api.replaceEndodonticsDraft('9223372036854775807', '3', content, h.cookies);
