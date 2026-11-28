@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import vm from 'node:vm';
+import ts from 'typescript';
+
+const root = new URL('../', import.meta.url);
+const apiPath = 'src/pods/endodontics-draft/api.ts';
+const patient = 'a1b2c3d4-e5f6-4890-abcd-ef0123456789';
+const subject = '01234567-89ab-4def-8123-456789abcdef';
+const group = 'abcdef01-2345-4789-abcd-ef0123456789';
+const author = '11111111-2222-4333-8444-555555555555';
+const habilitation = '99999999-8888-4777-8666-555555555555';
+const timestamp = '2026-11-06T12:00:00.000Z';
+const content = { pain: { intensity: 0, note: null }, extra: ['preserved', false] };
+const row = (overrides = {}) => ({
+ id: '9223372036854775807', clinical_record_id: '9223372036854775806', patient_id: patient,
+ author_id: author, origin_student_habilitation_id: habilitation, origin_subject_id: subject,
+ origin_group_id: group, content, status: 'draft', version: '3', created_at: timestamp, updated_at: timestamp,
+ ...overrides,
+});
+
+async function harness(responses = []) {
+ const requests = [];
+ const cookies = { get: (name) => name === 'session' ? { value: 'token' } : undefined, delete() {} };
+ const sandbox = vm.createContext({ URL, Response, Error, Date, BigInt, Set, fetch: async (url, init) => {
+  requests.push({ url, method: init.method, body: init.body === undefined ? undefined : JSON.parse(init.body) });
+  const response = responses.shift();
+  if (!response) throw new Error(`Unexpected request ${init.method} ${url}`);
+  return Response.json(response.body, { status: response.status ?? 200 });
+ } });
+ const cache = new Map();
+ async function compile(identifier) {
+  if (cache.has(identifier)) return cache.get(identifier);
+  const code = await readFile(new URL(identifier), 'utf8');
+  const output = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const mod = new vm.SourceTextModule(output, { context: sandbox, identifier, initializeImportMeta: (meta) => { meta.env = { PUBLIC_API_URL: 'https://backend.invalid' }; } });
+  cache.set(identifier, mod);
+  await mod.link(async (specifier, parent) => {
+   if (specifier === 'astro') return new vm.SyntheticModule([], function () {}, { context: sandbox });
+   if (specifier === './session') return new vm.SyntheticModule(['getSession', 'clearSession'], function () {
+    this.setExport('getSession', (jar) => jar.get('session')?.value ?? null);
+    this.setExport('clearSession', (jar) => jar.delete('session', { path: '/' }));
+   }, { context: sandbox });
+   return compile(new URL(specifier.endsWith('.ts') ? specifier : `${specifier}.ts`, parent.identifier).href);
+  });
+  return mod;
+ }
+ const mod = await compile(new URL(apiPath, root).href);
+ await mod.evaluate();
+ return { api: mod.namespace, cookies, requests, ApiError: mod.namespace.ApiError };
+}
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test('discovers active subject/group pairs through the exact items envelope and no-query route', async () => {
+ const { api, cookies, requests } = await harness([{ body: { items: [{ subject_id: subject, academic_group_id: group }] } }]);
+ assert.deepEqual(plain(await api.listEndodonticsContexts(cookies)), { status: 'ok', items: [{ subject_id: subject, academic_group_id: group }] });
+ assert.deepEqual(requests, [{ url: 'https://backend.invalid/endodontics-subjects/mine', method: 'GET', body: undefined }]);
+ const empty = await harness([{ body: { items: [] } }]);
+ assert.deepEqual(plain(await empty.api.listEndodonticsContexts(empty.cookies)), { status: 'ok', items: [] });
+});
+
+test('discovery rejects malformed pairs and preserves forbidden as distinct from empty', async () => {
+ for (const body of [{ items: [{ subject_id: subject }] }, { items: [{ subject_id: subject, academic_group_id: 'x' }] }, { items: [], extra: true }, []]) {
+  const h = await harness([{ body }]);
+  await assert.rejects(h.api.listEndodonticsContexts(h.cookies));
+ }
+ const denied = await harness([{ status: 403, body: { error: { code: 'FORBIDDEN', message: 'forbidden' } } }]);
+ assert.deepEqual(plain(await denied.api.listEndodonticsContexts(denied.cookies)), { status: 'forbidden' });
+});
+
+test('lists the exact first-page endpoint and validates the bounded rows envelope', async () => {
+ const h = await harness([{ body: { items: [row()] } }]);
+ assert.deepEqual(plain(await h.api.listEndodonticsDrafts(h.cookies)), [row()]);
+ assert.deepEqual(h.requests, [{ url: 'https://backend.invalid/endodontics-drafts', method: 'GET', body: undefined }]);
+ for (const body of [{ items: [row()], limit: 50 }, { items: [row({ version: 3 })] }, { items: [row({ status: 'closed' })] }, { items: Array(51).fill(row()) }]) {
+  const bad = await harness([{ body }]);
+  await assert.rejects(bad.api.listEndodonticsDrafts(bad.cookies));
+ }
+});
+
+test('reads one decimal-string id and rejects a mismatched response id', async () => {
+ const h = await harness([{ body: row() }]);
+ assert.equal((await h.api.getEndodonticsDraft('9223372036854775807', h.cookies)).id, '9223372036854775807');
+ assert.equal(h.requests[0].url, 'https://backend.invalid/endodontics-drafts/9223372036854775807');
+ const bad = await harness([{ body: row({ id: '4' }) }]);
+ await assert.rejects(bad.api.getEndodonticsDraft('5', bad.cookies));
+});
+
+test('creates once with exact context and untouched JSON content', async () => {
+ const h = await harness([{ status: 201, body: row({ version: '1' }) }]);
+ const result = await h.api.createEndodonticsDraft({ patient_id: patient, subject_id: subject, academic_group_id: group, content }, h.cookies);
+ assert.deepEqual(h.requests, [{ url: 'https://backend.invalid/endodontics-drafts', method: 'POST', body: { patient_id: patient, subject_id: subject, academic_group_id: group, content } }]);
+ assert.deepEqual(plain(result.content), content);
+ const invalid = await harness();
+ await assert.rejects(invalid.api.createEndodonticsDraft({ patient_id: patient, subject_id: subject, academic_group_id: group, content: [] }));
+ assert.equal(invalid.requests.length, 0);
+});
+
+test('replaces complete content with exact expected version without numeric conversion or retry', async () => {
+ const h = await harness([{ body: row({ version: '4' }) }]);
+ const result = await h.api.replaceEndodonticsDraft('9223372036854775807', '3', content, h.cookies);
+ assert.equal(result.version, '4');
+ assert.deepEqual(h.requests, [{ url: 'https://backend.invalid/endodontics-drafts/9223372036854775807', method: 'PATCH', body: { expected_version: '3', content } }]);
+ const badVersion = await harness();
+ await assert.rejects(badVersion.api.replaceEndodonticsDraft('1', '03', {}, badVersion.cookies));
+ assert.equal(badVersion.requests.length, 0);
+ const conflict = await harness([{ status: 409, body: { error: { code: 'CONFLICT', message: 'stale' } } }]);
+ await assert.rejects(conflict.api.replaceEndodonticsDraft('1', '3', {}, conflict.cookies), (error) => error.status === 409 && error.code === 'CONFLICT' && error.message === 'stale');
+ assert.equal(conflict.requests.length, 1);
+ for (const status of [401, 500]) {
+  const failure = await harness([{ status, body: { error: { code: `HTTP_${status}`, message: 'upstream failure' } } }]);
+  await assert.rejects(failure.api.replaceEndodonticsDraft('1', '3', {}, failure.cookies), (error) => error.status === status && error.code === (status === 401 ? 'UNAUTHORIZED' : `HTTP_${status}`));
+  assert.equal(failure.requests.length, 1);
+ }
+ const unchanged = await harness([{ body: row({ id: '1', version: '3' }) }]);
+ await assert.rejects(unchanged.api.replaceEndodonticsDraft('1', '3', {}, unchanged.cookies), /could not be confirmed/);
+ assert.equal(unchanged.requests.length, 1);
+});

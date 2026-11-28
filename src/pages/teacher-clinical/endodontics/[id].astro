@@ -1,0 +1,64 @@
+---
+export const prerender = false;
+import Layout from '../../../layouts/Layout.astro';
+import EndodonticsDiagnosticFields from '../../../components/clinical/EndodonticsDiagnosticFields.astro';
+import { ApiError } from '../../../shared/apiClient';
+import { isTokenValid } from '../../../shared/jwt';
+import { loadEndodonticsTeacherDetail, type EndodonticsTeacherDetail } from '../../../pods/endodontics-draft/teacher-detail';
+
+// Spanish UI copy, following the neighbouring teacher pages. Non-visible states never name or hint at draft content.
+const COPY = {
+ denied: 'No tenés permiso para consultar este diagnóstico de Endodoncia como docente.',
+ unavailable: 'Este diagnóstico no está disponible en tus contextos docentes.',
+ uncertain: 'No se pudo verificar este diagnóstico. Volvé a intentarlo más tarde.',
+};
+const CLOSURE = {
+ draft: 'Informe de tratamiento: en borrador.',
+ closed: 'Informe de tratamiento: cerrado. El diagnóstico es de solo lectura.',
+ unknown: 'No se pudo confirmar el estado del informe de tratamiento.',
+};
+const loginRedirect = `/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`;
+// Clinical content is per-user and must not be cached by shared caches or the browser.
+Astro.response.headers.set('Cache-Control', 'no-store');
+const sessionToken = Astro.cookies.get('session')?.value;
+if (!sessionToken || !isTokenValid(sessionToken)) return Astro.redirect(loginRedirect);
+
+let snapshot: EndodonticsTeacherDetail;
+try {
+ snapshot = await loadEndodonticsTeacherDetail(Astro.params.id ?? '', Astro.cookies);
+} catch (failure) {
+ // The API client clears the session on 401; the teacher goes to login instead of a misleading message.
+ if (failure instanceof ApiError && failure.status === 401) return Astro.redirect(loginRedirect);
+ snapshot = { status: 'uncertain' };
+}
+const draft = snapshot.status === 'visible' ? snapshot.draft : undefined;
+const notice = snapshot.status === 'visible' ? '' : COPY[snapshot.status];
+const closure = snapshot.status === 'visible' ? CLOSURE[snapshot.closure] : '';
+const dateLabel = (value: string) => new Date(value).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' });
+---
+<Layout>
+	<main class="clinical-page" aria-labelledby="title">
+		<p class="eyebrow"><a href="/teacher-clinical">Volver al acceso clínico docente</a></p>
+		{!draft ? <section class="notice" role="status">
+			<h1 id="title">Diagnóstico no disponible</h1>
+			<p>{notice}</p>
+		</section> : <>
+			<header>
+				<h1 id="title">Diagnóstico endodóntico · consulta docente</h1>
+				<p>Versión: <strong>{draft.version}</strong></p>
+				<p>Creado: <time datetime={draft.created_at}>{dateLabel(draft.created_at)}</time> · Actualizado: <time datetime={draft.updated_at}>{dateLabel(draft.updated_at)}</time></p>
+			</header>
+			<p class="notice" role="status">{closure}</p>
+			<section aria-labelledby="diagnosis-title">
+				<h2 id="diagnosis-title">Diagnóstico</h2>
+				<EndodonticsDiagnosticFields content={draft.content} editable={false} />
+			</section>
+		</>}
+	</main>
+</Layout>
+
+<style>
+	.clinical-page { max-width: 58rem; margin: 0 auto; padding: 1.5rem 0 3rem; color: var(--ink); }
+	.eyebrow a { color: var(--rust-deep); text-decoration: underline; }
+	.notice, section { margin: 1rem 0; padding: 1rem; border: 1px solid var(--line); border-radius: 0.65rem; background: var(--paper); }
+</style>

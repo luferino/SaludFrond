@@ -129,6 +129,8 @@ async function evaluateRegistry() {
 		'../pods/hygiene-preventive-draft/actions/procedures': ['handleCreateHygieneProcedure', 'handleUpdateHygieneProcedure', 'handleDeleteHygieneProcedure'],
 		'../pods/hygiene-preventive-draft/actions/approval': ['handleApproveHygieneProcedure'],
 		'../pods/kinesiology-evaluation/actions/evaluations': ['handleCreateKinesiologyEvaluation', 'handleUpdateKinesiologyEvaluation', 'handleSubmitKinesiologyEvaluation', 'handleCreateKinesiologyAmendment'],
+		'../pods/endodontics-draft/actions/create': ['handleCreateEndodonticsDraft'],
+		'../pods/endodontics-draft/actions/save': ['handleSaveEndodonticsNativeForm'],
 	};
 	const sandbox = vm.createContext({});
 	const code = await source(registryPath);

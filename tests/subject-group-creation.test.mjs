@@ -85,6 +85,8 @@ async function evaluate(path, options = {}) {
 					'../pods/hygiene-preventive-draft/actions/procedures': ['handleCreateHygieneProcedure', 'handleUpdateHygieneProcedure', 'handleDeleteHygieneProcedure'],
 					'../pods/hygiene-preventive-draft/actions/approval': ['handleApproveHygieneProcedure'],
 					'../pods/kinesiology-evaluation/actions/evaluations': ['handleCreateKinesiologyEvaluation', 'handleUpdateKinesiologyEvaluation', 'handleSubmitKinesiologyEvaluation', 'handleCreateKinesiologyAmendment'],
+					'../pods/endodontics-draft/actions/create': ['handleCreateEndodonticsDraft'],
+					'../pods/endodontics-draft/actions/save': ['handleSaveEndodonticsNativeForm'],
 				};
 				return new vm.SyntheticModule(exports[specifier], function () {
 					for (const name of exports[specifier]) this.setExport(name, ['ORAL_SURGERY_FORM_FIELDS', 'OPERATIVE_REPORT_FORM_FIELDS', 'PRACTICAL_EVALUATION_FORM_FIELDS', 'HYGIENE_FORM_FIELDS', 'HYGIENE_MARK_FIELDS'].includes(name) ? [] : () => undefined);

@@ -151,8 +151,9 @@ async function renderAssignment(options = {}) {
  const clinicalCalls = [];
  const evaluationContexts = [];
  const cookies = { get: (name) => name === 'session' ? { value: 'token' } : undefined };
+ const url = new URL(options.url ?? 'https://fixture.invalid/my-patients/17?limit=50&offset=0');
  const Astro = {
-  params: { assignmentId: '17' }, cookies, url: new URL(options.url ?? 'https://fixture.invalid/my-patients/17?limit=50&offset=0'),
+  params: { assignmentId: '17' }, cookies, url, request: new Request(url, { method: options.results ? 'POST' : 'GET' }),
   getActionResult: (action) => options.results?.[action],
   redirect: (url) => `REDIRECT:${url}`, response: { headers: new Headers() },
  };

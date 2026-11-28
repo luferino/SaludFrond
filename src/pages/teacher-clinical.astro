@@ -12,6 +12,7 @@ import { listOralSurgeryDrafts, type OralSurgeryDraft } from '../pods/oral-surge
 import { isOralSurgeryContext, listOralSurgeryContexts } from '../pods/oral-surgery-draft/discovery';
 import { listHygieneDrafts, type HygieneDraft } from '../pods/hygiene-preventive-draft/api';
 import { isHygieneContext, listHygieneContexts } from '../pods/hygiene-preventive-draft/discovery';
+import { listEndodonticsContexts, listEndodonticsDrafts, type EndodonticsDraft } from '../pods/endodontics-draft/api';
 Astro.response.headers.set('Cache-Control', 'no-store');
 const allowed = teacherGrant(Astro.cookies, 'patient-assignments:read') && teacherGrant(Astro.cookies, 'kinesiology-evaluations:read');
 let pagination = { limit: 50, offset: 0 };
@@ -132,6 +133,25 @@ try {
  if (failure instanceof ApiError && failure.status === 401) return Astro.redirect('/auth/login?returnTo=%2Fteacher-clinical');
  error = failure instanceof ApiError && failure.status === 403 ? 'No tenés permiso vigente para consultar este contexto.' : 'No se pudo cargar el acceso clínico. No se muestra una lista vacía porque la consulta falló.';
 }
+// Endodontics is read apart from the page's other reads: its discovery or list failure changes only its own section. Discovery
+// is the exact subject/group match; a forbidden or empty discovery hides the section (it is neither a failure nor a context).
+let endodonticsVisible = false;
+let endodonticsError = false;
+let endodonticsDrafts: EndodonticsDraft[] = [];
+if (allowed && teacherGrant(Astro.cookies, 'endodontics-drafts:read')) {
+ try {
+  const contexts = await listEndodonticsContexts(Astro.cookies);
+  if (contexts.status === 'ok' && contexts.items.length) {
+   endodonticsVisible = true;
+   const drafts = await listEndodonticsDrafts(Astro.cookies);
+   endodonticsDrafts = drafts.filter((draft) => contexts.items.some((pair) => pair.subject_id === draft.origin_subject_id && pair.academic_group_id === draft.origin_group_id));
+  }
+ } catch (failure) {
+  if (failure instanceof ApiError && failure.status === 401) return Astro.redirect('/auth/login?returnTo=%2Fteacher-clinical');
+  endodonticsVisible = true;
+  endodonticsError = true;
+ }
+}
 // Submitted values are shown as typed, so an invalid filter stays editable in the form.
 if (selected && !error) {
  try { originNames = await loadOriginNames([...crossEvaluations, ...crossEvolutions], Astro.cookies); }
@@ -175,6 +195,15 @@ const clinicalCarrier = clinicalFilterCarrier(searchParams);
     {previous !== null && <a href={link(previous)}>Anterior</a>}
     {next !== null && <a href={link(next)}>Siguiente</a>}
    </nav>}
+   {endodonticsVisible && <section aria-labelledby="endodontics-records-title">
+    <h2 id="endodontics-records-title">Borradores de Endodoncia de tus contextos docentes</h2>
+    <p>Muestra los borradores más recientes, con un máximo de 50 entre los visibles para tu cuenta. Puede no incluir todos los borradores de tus contextos.</p>
+    {endodonticsError ? <p role="alert">No se pudieron cargar los borradores de Endodoncia. Probá de nuevo más tarde.</p>
+     : endodonticsDrafts.length ? <ul>{endodonticsDrafts.map((draft) => <li>
+      <a href={`/teacher-clinical/endodontics/${draft.id}`}>Abrir borrador de Endodoncia · versión {draft.version}</a>
+     </li>)}</ul>
+     : <p>No hay borradores de Endodoncia en esta lista reciente.</p>}
+   </section>}
    {selected && !error && !oralSurgeryEnabled && !hygieneEnabled && <form method="GET" class="clinical-filters" aria-label="Filtrar listas clínicas">
     <input type="hidden" name="assignment_id" value={selected.id} /><input type="hidden" name="limit" value={pagination.limit} /><input type="hidden" name="offset" value={pagination.offset} />{Object.entries(filters).map(([key,value]) => <input type="hidden" name={key} value={value} />)}
     <label for="clinical-status">Estado</label><select id="clinical-status" name="status"><option value="">Todos</option><option value="draft" selected={shownFilters.status === 'draft'}>Borrador</option><option value="submitted" selected={shownFilters.status === 'submitted'}>Enviada</option><option value="validated" selected={shownFilters.status === 'validated'}>Validada</option></select>

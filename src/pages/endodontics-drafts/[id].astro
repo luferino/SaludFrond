@@ -1,0 +1,127 @@
+---
+export const prerender = false;
+import { actions, isInputError } from 'astro:actions';
+import Layout from '../../layouts/Layout.astro';
+import EndodonticsDiagnosticFields from '../../components/clinical/EndodonticsDiagnosticFields.astro';
+import { loadEndodonticsStudentSnapshot } from '../../pods/endodontics-draft/student-detail';
+import { isTokenValid } from '../../shared/jwt';
+
+// Spanish UI copy, following the neighbouring student pages. Action errors are internal and are never shown verbatim.
+const COPY = {
+	denied: 'No tenés acceso a este diagnóstico de Endodoncia.',
+	unavailable: 'Este diagnóstico no está disponible en la asignación seleccionada. Volvé a elegir el contexto vigente.',
+	uncertain: 'No se pudo verificar este diagnóstico. Volvé a la asignación e intentá nuevamente.',
+	closed: 'El diagnóstico fue cerrado por el docente y se muestra en solo lectura.',
+	readOnly: 'Este diagnóstico se muestra en solo lectura: no tenés permiso de escritura o no se pudo confirmar que esté abierto.',
+	saved: 'Diagnóstico guardado.',
+	unchanged: 'No había cambios para guardar.',
+	saveDenied: 'No tenés permiso para guardar este diagnóstico.',
+	saveRejected: 'No se pudo guardar el diagnóstico. Revisá los datos e intentá nuevamente.',
+	saveConflict: 'Este diagnóstico cambió o se cerró en otro lugar y no se guardó. Recargá la página, revisá el diagnóstico actual y volvé a aplicar tus cambios desde la copia de abajo.',
+	saveUncertain: 'No se pudo confirmar si el diagnóstico se guardó. No se volvió a enviar: recargá la página y revisá el diagnóstico antes de guardar de nuevo.',
+	inputInvalid: 'Los datos enviados no son válidos. Recargá la página e intentá nuevamente.',
+	unsavedTitle: 'Valores no guardados',
+	unsavedHint: 'Estos valores no se guardaron y no se enviarán con la versión actual. Copialos antes de recargar.',
+};
+const SAVE_COPY = { denied: COPY.saveDenied, rejected: COPY.saveRejected, conflict: COPY.saveConflict, uncertain: COPY.saveUncertain };
+
+const id = Astro.params.id ?? '';
+const assignmentParams = Astro.url.searchParams.getAll('assignment_id');
+const assignmentId = assignmentParams.length === 1 ? assignmentParams[0] : '';
+const backHref = /^[1-9]\d{0,18}$/.test(assignmentId) ? `/my-patients/${assignmentId}` : '/my-patients';
+const loginRedirect = `/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`;
+// Clinical content is per-user and must not be cached by shared caches or the browser.
+Astro.response.headers.set('Cache-Control', 'no-store');
+const sessionToken = Astro.cookies.get('session')?.value;
+if (!sessionToken || !isTokenValid(sessionToken)) return Astro.redirect(loginRedirect);
+
+// Post/redirect/get: a successful save returns to this page from the context the action validated, before any read.
+const saveResult = Astro.getActionResult(actions.saveEndodonticsDraft);
+const saveData = saveResult?.data;
+if (saveData?.success) {
+	const notice = saveData.changed ? 'saved' : 'unchanged';
+	return Astro.redirect(`/endodontics-drafts/${encodeURIComponent(saveData.id)}?${new URLSearchParams({ assignment_id: saveData.assignment_id, [notice]: '1' })}`);
+}
+const saveFailure = saveData?.success === false ? saveData : undefined;
+let saveError = saveFailure ? SAVE_COPY[saveFailure.outcome] : '';
+if (saveResult?.error) saveError = isInputError(saveResult.error) ? COPY.inputInvalid : COPY.saveUncertain;
+
+// The authorized snapshot is the only source of draft content; a read failure never exposes partial content.
+let snapshot: Awaited<ReturnType<typeof loadEndodonticsStudentSnapshot>>;
+try {
+	snapshot = await loadEndodonticsStudentSnapshot(id, assignmentId, Astro.cookies);
+} catch {
+	snapshot = { status: 'uncertain' };
+}
+// An expired or cleared session (the API client clears it on 401) goes to login rather than a misleading message.
+if (snapshot.status !== 'visible' && !Astro.cookies.get('session')?.value) return Astro.redirect(loginRedirect);
+
+const visible = snapshot.status === 'visible' ? snapshot : undefined;
+const draft = visible?.draft;
+const canEdit = visible?.canEdit ?? false;
+const unavailableCopy = snapshot.status === 'denied' ? COPY.denied : snapshot.status === 'unavailable' ? COPY.unavailable : COPY.uncertain;
+const editHint = visible?.lock === 'closed' ? COPY.closed : COPY.readOnly;
+// The submitted values of a failed save, shown as an unsaved copy beside the current draft; only for a visible draft.
+const unsaved = visible && saveFailure?.submitted ? saveFailure.submitted : undefined;
+const saved = Astro.url.searchParams.get('saved') === '1';
+const unchanged = Astro.url.searchParams.get('unchanged') === '1';
+const saveHref = actions.saveEndodonticsDraft.toString();
+---
+<Layout>
+	<main class="clinical-page" aria-labelledby="title">
+		<p class="eyebrow"><a href={backHref}>Volver a la asignación</a></p>
+		{!draft ? <section class="notice" role="status">
+			<h1 id="title">Diagnóstico no disponible</h1>
+			<p>{unavailableCopy}</p>
+		</section> : <>
+			<header>
+				<h1 id="title">Diagnóstico endodóntico</h1>
+				<p>Versión guardada: <strong>{draft.version}</strong></p>
+			</header>
+			{saved && <p class="success" role="status">{COPY.saved}</p>}
+			{unchanged && <p class="success" role="status">{COPY.unchanged}</p>}
+			{saveError && <p class="notice error" role="alert">{saveError}</p>}
+			{canEdit ? <form method="POST" action={saveHref} id="endodontics-form">
+				<input type="hidden" name="draft_id" value={draft.id} />
+				<input type="hidden" name="assignment_id" value={assignmentId} />
+				<input type="hidden" name="expected_version" value={draft.version} />
+				<EndodonticsDiagnosticFields content={draft.content} editable={true} />
+				<button id="endodontics-save" class="button" type="submit">Guardar diagnóstico</button>
+			</form> : <>
+				<p class="notice" role="status">{editHint}</p>
+				<EndodonticsDiagnosticFields content={draft.content} editable={false} />
+			</>}
+			{unsaved && <section class="preserved" aria-labelledby="unsaved-title">
+				<h2 id="unsaved-title">{COPY.unsavedTitle}</h2>
+				<p>{COPY.unsavedHint}</p>
+				<EndodonticsDiagnosticFields content={unsaved} editable={false} />
+			</section>}
+		</>}
+	</main>
+	<script>
+		const form = document.querySelector<HTMLFormElement>('#endodontics-form');
+		const button = document.querySelector<HTMLButtonElement>('#endodontics-save');
+		// A second submit of the same form is ignored until the response page replaces it.
+		form?.addEventListener('submit', (event) => {
+			if (form.dataset.submitting === 'true') {
+				event.preventDefault();
+				return;
+			}
+			form.dataset.submitting = 'true';
+			if (button) {
+				button.disabled = true;
+				button.textContent = 'Guardando…';
+			}
+		});
+	</script>
+</Layout>
+
+<style>
+	.clinical-page { max-width: 58rem; margin: 0 auto; padding: 1.5rem 0 3rem; color: var(--ink); }
+	.eyebrow a { color: var(--rust-deep); text-decoration: underline; }
+	.notice, .success, .error, .preserved { margin: 1rem 0; padding: 1rem; border: 1px solid var(--line); border-radius: 0.65rem; background: var(--paper); }
+	.error { border-color: var(--rust-line); background: var(--rust-soft); }
+	.success { border-color: var(--sage); background: var(--sage-soft); }
+	.button { padding: 0.7rem 0.95rem; border: 1px solid var(--rust-deep); border-radius: 0.4rem; background: var(--rust); color: white; font: inherit; font-weight: 700; cursor: pointer; }
+	.button:disabled { opacity: 0.65; cursor: not-allowed; }
+</style>
