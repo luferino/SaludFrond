@@ -58,8 +58,8 @@ const mayWriteEndodontics = Array.isArray(permissions) && permissions.includes('
 const createUncertainKey = 'endodontics_create';
 const reviewUncertainCreate = decimalId && mayReadEndodontics && Astro.request.method === 'GET' && query.get(createUncertainKey) === 'uncertain';
 const endodonticsPostResult = decimalId && Astro.request.method === 'POST' ? Astro.getActionResult(actions.createEndodonticsDraft) : undefined;
-if (endodonticsPostResult?.data?.success === false && endodonticsPostResult.data.outcome === 'uncertain') {
-	// Settle the POST before any fresh reads, which could fail after the backend has inserted the draft.
+// Settle the POST before any fresh reads, which could fail after the backend has inserted the draft.
+const settleUncertainCreate = () => {
 	let reviewQuery = new URLSearchParams(assignmentListQuery({ ...pagination, filters: listFilters }));
 	try {
 		reviewQuery = new URLSearchParams(assignmentListQuery(parseAssignmentListCoordinates(query)));
@@ -70,10 +70,16 @@ if (endodonticsPostResult?.data?.success === false && endodonticsPostResult.data
 	}
 	reviewQuery.set(createUncertainKey, 'uncertain');
 	return Astro.redirect(`/my-patients/${assignmentId}?${reviewQuery}`, 303);
-}
-if (endodonticsPostResult?.data?.success === true && endodonticsPostResult.data.assignment_id === assignmentId) {
-	// A confirmed create already resolved this assignment; redirect before reads whose failure would strand the browser on the POST response.
-	return Astro.redirect(`/endodontics-drafts/${endodonticsPostResult.data.id}?${new URLSearchParams({ assignment_id: assignmentId })}`, 303);
+};
+const canonicalId = /^[1-9]\d*$/;
+if (endodonticsPostResult?.data?.success === false && endodonticsPostResult.data.outcome === 'uncertain') return settleUncertainCreate();
+const confirmedCreate = endodonticsPostResult?.data?.success === true ? endodonticsPostResult.data : undefined;
+if (confirmedCreate) {
+	// A confirmed create is a trusted server result, so it is followed before any read. A non-canonical id cannot be followed safely and settles like an uncertain create.
+	if (canonicalId.test(confirmedCreate.id) && canonicalId.test(confirmedCreate.assignment_id)) {
+		return Astro.redirect(`/endodontics-drafts/${confirmedCreate.id}?${new URLSearchParams({ assignment_id: confirmedCreate.assignment_id })}`, 303);
+	}
+	return settleUncertainCreate();
 }
 try {
 	const coordinates = parseAssignmentListCoordinates(query);
