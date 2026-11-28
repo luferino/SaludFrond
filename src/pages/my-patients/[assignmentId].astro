@@ -13,6 +13,7 @@ import { clinicalFilterCarrier, listKinesiologyEvolutions, parseEvolutionListFil
 import { isOralSurgeryContext, listOralSurgeryContexts } from '../../pods/oral-surgery-draft/discovery';
 import { listHygieneDrafts, type HygieneDraft } from '../../pods/hygiene-preventive-draft/api';
 import { isHygieneContext, listHygieneContexts } from '../../pods/hygiene-preventive-draft/discovery';
+import { endodonticsCreateFailureMessage, loadEndodonticsAssignmentEntry, type EndodonticsVisibleEntry } from '../../pods/endodontics-draft/assignment-entry';
 
 const assignmentId = Astro.params.assignmentId ?? '';
 const decimalId = /^[1-9]\d{0,18}$/.test(assignmentId) && BigInt(assignmentId) <= 9223372036854775807n;
@@ -25,6 +26,8 @@ let submitted: Evaluation[] = [];
 let oralSurgeryEnabled = false;
 let oralSurgeryDrafts: OralSurgeryDraft[] = [];
 let discoveryError = false;
+// An Endodontics discovery failure is scoped to Endodontics (and the Kinesiology fallback): other clinical sections keep working.
+let endodonticsUnavailable = false;
 let discoveryForbidden = false;
 let unavailable = false;
 let loadError = '';
@@ -38,6 +41,8 @@ const hygieneListPage = { limit: 50, offset: 0 };
 let hygieneEnabled = false;
 let hygieneDrafts: HygieneDraft[] = [];
 let hygieneForbidden = false;
+let endodonticsEnabled = false;
+let endodontics: EndodonticsVisibleEntry | null = null;
 const result = Astro.getActionResult(actions.createKinesiologyEvaluation);
 if (result?.data?.success === false && /sesión venció/i.test(result.data.error)) {
 	return Astro.redirect(`/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`);
@@ -48,6 +53,8 @@ const actor = token ? decodeJwt(token) : null;
 const permissions = actor?.permissions;
 const mayReadOralSurgery = Array.isArray(permissions) && permissions.includes('oral-surgery-drafts:read');
 const mayReadHygiene = Array.isArray(permissions) && permissions.includes('hygiene-preventive-drafts:read');
+const mayReadEndodontics = Array.isArray(permissions) && permissions.includes('endodontics-drafts:read');
+const mayWriteEndodontics = Array.isArray(permissions) && permissions.includes('endodontics-drafts:write');
 try {
 	const coordinates = parseAssignmentListCoordinates(query);
 	pagination = { limit: coordinates.limit, offset: coordinates.offset };
@@ -91,13 +98,22 @@ try {
 					discoveryError = true;
 				}
 			}
-			// A discovery failure for either form hides both forms and both lists, so no list loads after one.
+			// Endodontics: discovery runs before any list. Without a matching context its drafts are never requested.
+			if (mayReadEndodontics && !discoveryError) {
+				const entry = await loadEndodonticsAssignmentEntry(assignment, { canRead: mayReadEndodontics, canWrite: mayWriteEndodontics }, Astro.cookies);
+				if (entry.status === 'unavailable') endodonticsUnavailable = true;
+				else if (entry.status === 'visible') {
+					endodonticsEnabled = true;
+					endodontics = entry;
+				}
+			}
+			// A discovery failure for any form hides every form and list, so no list loads after one.
 			if (oralSurgeryEnabled && !discoveryError && (query.has('status') || query.has('evaluation_id'))) filterError = 'Los filtros de Cirugía Oral solo admiten fechas.';
 			else if (oralSurgeryEnabled && !discoveryError) {
 				oralSurgeryDrafts = await listOralSurgeryDrafts(context, Astro.cookies, oralSurgeryPage, clinicalFilters);
 			}
 			if (hygieneEnabled && !discoveryError) hygieneDrafts = await listHygieneDrafts(context, Astro.cookies, hygieneListPage);
-			if (!oralSurgeryEnabled && !hygieneEnabled && !discoveryError) {
+			if (!oralSurgeryEnabled && !hygieneEnabled && !endodonticsEnabled && !endodonticsUnavailable && !discoveryError) {
 				const hasFilters = Object.keys(clinicalFilters).length > 0;
 				[drafts, submitted] = await Promise.all([
 					hasFilters ? listEvaluations(context, Astro.cookies, clinicalFilters) : listEvaluations(context, Astro.cookies),
@@ -124,14 +140,16 @@ try {
 // Submitted values are shown as typed, so an invalid filter stays editable in the form.
 const shownFilters = { status: query.get('status') ?? '', date_from: query.get('date_from') ?? '', date_to: query.get('date_to') ?? '', evaluation_id: query.get('evaluation_id') ?? '' };
 // Read only after discovery: the action is registered by the Oral Surgery integration, not needed for Kinesiology.
-// Presentation flags after discovery: a discovery failure for either form hides both forms and both lists.
+// Presentation flags after discovery: a discovery failure for any form hides every form and list.
 const showOral = oralSurgeryEnabled && !discoveryError;
 const showHygiene = hygieneEnabled && !discoveryError;
-const showKinesiology = !oralSurgeryEnabled && !hygieneEnabled && !discoveryError;
+const showEndodontics = endodonticsEnabled && endodontics !== null && !discoveryError;
+const showKinesiology = !oralSurgeryEnabled && !hygieneEnabled && !endodonticsEnabled && !endodonticsUnavailable && !discoveryError;
 // Both forms render two sections; a single form keeps its create form in the header, as it always has.
 const stacked = showOral && showHygiene;
 const oralSurgeryResult = showOral ? Astro.getActionResult(actions.createOralSurgeryDraft) : undefined;
 const hygieneResult = showHygiene ? Astro.getActionResult(actions.createHygieneDraft) : undefined;
+const endodonticsResult = showEndodontics ? Astro.getActionResult(actions.createEndodonticsDraft) : undefined;
 if (hygieneResult?.data?.success === false && /sesión venció/i.test(hygieneResult.data.error)) {
 	return Astro.redirect(`/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`);
 }
@@ -146,6 +164,9 @@ if (hygieneResult?.data?.success && showHygiene && assignment && decimalId) {
 }
 if (oralSurgeryResult?.data?.success && oralSurgeryEnabled && assignment && decimalId) {
 	return Astro.redirect(`/oral-surgery-drafts/${oralSurgeryResult.data.draft.id}?${new URLSearchParams({ assignment_id: assignment.id, ...assignmentListCarrier({ ...pagination, filters: listFilters }), ...clinicalFilterCarrier(query) })}`);
+}
+if (endodonticsResult?.data?.success && showEndodontics && assignment && decimalId) {
+	return Astro.redirect(`/endodontics-drafts/${endodonticsResult.data.id}?${new URLSearchParams({ assignment_id: assignment.id })}`);
 }
 const coordinates = { ...pagination, filters: listFilters };
 const listCarrier = assignmentListCarrier(coordinates);
@@ -164,11 +185,16 @@ const createHygieneHref = showHygiene ? actionHrefWithContext(actions.createHygi
 	assignment_id: assignmentId,
 	...actionListContext,
 }, Astro.url.href) : '';
+// The list context stays in the action URL so the POST render resolves this assignment beyond the first default page.
+const createEndodonticsHref = showEndodontics ? actionHrefWithContext(actions.createEndodonticsDraft.toString(), {
+	assignment_id: assignmentId,
+	...actionListContext,
+}, Astro.url.href) : '';
 ---
 <Layout>
 	<main class="clinical-page" aria-labelledby="title">
 		{filterError && <p class="notice error" role="alert">{filterError}</p>}
-		<p class="eyebrow"><a href={`/my-patients?${listQuery}`}>Mis pacientes asignados</a> / {discoveryError ? 'Ficha clínica' : stacked ? 'Odontología' : showOral ? 'Cirugía Oral I' : showHygiene ? 'Higiene y Preventiva II' : 'Ficha kinésica inicial'}</p>
+		<p class="eyebrow"><a href={`/my-patients?${listQuery}`}>Mis pacientes asignados</a> / {discoveryError || (endodonticsUnavailable && !showOral && !showHygiene) ? 'Ficha clínica' : stacked || (showEndodontics && (showOral || showHygiene)) ? 'Odontología' : showOral ? 'Cirugía Oral I' : showHygiene ? 'Higiene y Preventiva II' : showEndodontics ? 'Endodoncia' : 'Ficha kinésica inicial'}</p>
 		{unavailable ? <section class="notice" role="status">
 			<h1 id="title">Asignación no disponible</h1>
 			<p>No se encontró esa asignación en esta página. Volvé a la lista para elegir el contexto vigente.</p>
@@ -219,7 +245,7 @@ const createHygieneHref = showHygiene ? actionHrefWithContext(actions.createHygi
 					<p class="hint">Cada creación inicia un borrador nuevo y vacío.</p>
 				</form> : null}
 			</header>
-			{!discoveryError && (oralSurgeryEnabled || !hygieneEnabled) && <form method="GET" class="clinical-filters" aria-label="Filtrar listas clínicas">
+			{!discoveryError && (oralSurgeryEnabled || (!hygieneEnabled && !endodonticsEnabled && !endodonticsUnavailable)) && <form method="GET" class="clinical-filters" aria-label="Filtrar listas clínicas">
 				<input type="hidden" name="limit" value={pagination.limit} />
 				<input type="hidden" name="offset" value={pagination.offset} />
 				{Object.entries(listFilters).map(([key, value]) => <input type="hidden" name={key} value={value} />)}
@@ -238,6 +264,7 @@ const createHygieneHref = showHygiene ? actionHrefWithContext(actions.createHygi
 			{discoveryForbidden && <p class="notice" role="status">No tenés permiso para consultar si esta asignatura usa Cirugía Oral I. No se muestran acciones de Cirugía Oral.</p>}
 			{hygieneForbidden && <p class="notice" role="status">No tenés permiso para consultar si esta asignatura usa Higiene y Preventiva II. No se muestran acciones de Higiene y Preventiva II.</p>}
 			{discoveryError && <p class="error" role="alert">No se pudo determinar qué ficha clínica corresponde a esta asignatura. No se muestran acciones para evitar crear la ficha equivocada.</p>}
+			{endodonticsUnavailable && !discoveryError && <p class="error" role="alert">No se pudo consultar Endodoncia para esta asignatura, así que no se muestran sus diagnósticos ni la creación. Intentá más tarde.</p>}
 			{showOral && oralSurgeryResult?.data?.success === false && <p class="error" role="alert">{oralSurgeryResult.data.error}</p>}
 			{showOral && !filterError ? <section aria-labelledby="oral-drafts-title">
 				<h2 id="oral-drafts-title">Borradores de Cirugía Oral I</h2>
@@ -279,6 +306,26 @@ const createHygieneHref = showHygiene ? actionHrefWithContext(actions.createHygi
 					</a>
 				</li>)}</ul> : <p>Todavía no hay borradores de Higiene y Preventiva II para esta asignación.</p>}
 				{hygieneDrafts.length === hygieneListPage.limit && <p class="hint">Se muestran los {hygieneListPage.limit} borradores más recientes.</p>}
+			</section> : null}
+			{showEndodontics && endodontics && !filterError ? <section aria-labelledby="endodontics-drafts-title">
+				<h2 id="endodontics-drafts-title">Borradores de Endodoncia</h2>
+				{endodonticsResult?.data?.success === false && <>
+					<p class="error" role="alert">{endodonticsCreateFailureMessage(endodonticsResult.data.outcome)}</p>
+					{endodonticsResult.data.outcome === 'uncertain' && <p><a href={`/my-patients/${assignment.id}?${listQuery}`}>Revisar la lista de borradores de esta asignación</a></p>}
+				</>}
+				{endodontics.canCreate && <form method="POST" action={createEndodonticsHref} id="new-endodontics-draft">
+					<input type="hidden" name="assignment_id" value={assignment.id} />
+					<button class="button" type="submit">Crear nuevo borrador de Endodoncia</button>
+					<p class="hint">Cada creación inicia un borrador nuevo. Para continuar uno existente, abrilo desde la lista.</p>
+				</form>}
+				{endodontics.listError ? <p class="error" role="alert">No se pudieron cargar los borradores de Endodoncia. Volvé a abrir esta asignación desde Mis pacientes para intentarlo de nuevo.</p> : <>
+					{endodontics.drafts.length ? <ul class="draft-list">{endodontics.drafts.map((draft) => <li>
+						<a href={`/endodontics-drafts/${draft.id}?${new URLSearchParams({ assignment_id: assignment.id })}`}>
+							Abrir borrador de Endodoncia · creado {new Date(draft.created_at).toLocaleDateString('es')} · actualizado {new Date(draft.updated_at).toLocaleDateString('es')}
+						</a>
+					</li>)}</ul> : <p>No aparecen borradores de esta asignación en la lista reciente.</p>}
+					<p class="hint">La lista muestra solo los borradores más recientes que tenés visibles (hasta 50 en total). Puede haber otros borradores que no aparecen aquí.</p>
+				</>}
 			</section> : null}
 			{showKinesiology && !filterError ? <>
 				{result?.data?.success === false && <p class="error" role="alert">{result.data.error}</p>}
@@ -326,6 +373,24 @@ const createHygieneHref = showHygiene ? actionHrefWithContext(actions.createHygi
 				if (button) {
 					button.disabled = true;
 					button.textContent = 'Creando borrador…';
+				}
+			});
+		}
+		const endodonticsCreateForm = document.querySelector<HTMLFormElement>('#new-endodontics-draft');
+		if (endodonticsCreateForm) {
+			const endodonticsButton = endodonticsCreateForm.querySelector<HTMLButtonElement>('button[type="submit"]');
+			const endodonticsLabel = endodonticsButton?.textContent ?? '';
+			endodonticsCreateForm.addEventListener('submit', () => {
+				if (endodonticsButton) {
+					endodonticsButton.disabled = true;
+					endodonticsButton.textContent = 'Creando borrador…';
+				}
+			});
+			// A page restored from the back/forward cache keeps its disabled button, so the guard resets on every pageshow.
+			window.addEventListener('pageshow', () => {
+				if (endodonticsButton) {
+					endodonticsButton.disabled = false;
+					endodonticsButton.textContent = endodonticsLabel;
 				}
 			});
 		}

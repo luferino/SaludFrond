@@ -1,0 +1,364 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { formDataFromHtml } from './helpers/clinical-form-submit.mjs';
+
+// Student assignment page (/my-patients/[assignmentId]) Endodontics section, rendered through the real compiled page.
+// The page's imports are replaced by explicit mocks; the Endodontics assignment-entry helper, the list/parser modules and
+// the kinesiology action-href helper are real TypeScript compiled from source. Pod API clients and the network are faked.
+const require = createRequire(import.meta.resolve('astro/package.json'));
+const { transform } = require('@astrojs/compiler');
+const root = new URL('../', import.meta.url);
+const pagePath = 'src/pages/my-patients/[assignmentId].astro';
+const helperPath = 'src/pods/endodontics-draft/assignment-entry.ts';
+
+const READ = 'endodontics-drafts:read';
+const WRITE = 'endodontics-drafts:write';
+const ids = {
+ patient: 'a1b2c3d4-e5f6-4890-abcd-ef0123456789', subject: '01234567-89ab-4def-8123-456789abcdef',
+ group: 'abcdef01-2345-4789-abcd-ef0123456789', actor: '11111111-2222-4333-8444-555555555555',
+ habilitation: '99999999-8888-4777-8666-555555555555', otherPatient: 'b2c3d4e5-f6a7-4891-8bcd-f0123456789a',
+ otherSubject: '2345678a-9bcd-4efa-8234-56789abcdef0', otherGroup: 'bcdef012-3456-489a-8bcd-f0123456789b',
+};
+const ASSIGNMENT_ID = '17';
+const LIST_URL = `/my-patients/${ASSIGNMENT_ID}?limit=50&offset=0`;
+const iso = '2026-11-06T12:00:00.000Z';
+const PAIR = { subject_id: ids.subject, academic_group_id: ids.group };
+const READ_WRITE = [READ, WRITE];
+
+class FakeApiError extends Error {
+ constructor(status) { super(`API ${status}`); this.status = status; }
+}
+
+const assignment = (overrides = {}) => ({
+ id: ASSIGNMENT_ID, patient_id: ids.patient, student_habilitation_id: ids.habilitation, subject_id: ids.subject,
+ academic_group_id: ids.group, assigned_by: ids.actor, nombres: 'Ana', apellidos: 'Pérez', documento: '123',
+ assigned_at: iso, ended_by: null, ended_at: null, end_reason: null, ...overrides,
+});
+const otherAssignment = () => assignment({ id: '18', patient_id: ids.otherPatient, subject_id: ids.otherSubject, academic_group_id: ids.otherGroup });
+const draft = (id, overrides = {}) => ({
+ id, clinical_record_id: String(Number(id) + 1000), patient_id: ids.patient, author_id: ids.actor,
+ origin_student_habilitation_id: ids.habilitation, origin_subject_id: ids.subject, origin_group_id: ids.group,
+ content: {}, status: 'draft', version: '1', created_at: '2026-11-01T12:00:00.000Z', updated_at: '2026-11-02T12:00:00.000Z', ...overrides,
+});
+const dateText = (value) => new Date(value).toLocaleDateString('es');
+
+/** Compile a TypeScript module to CommonJS. Relative imports load real source; overrides replace specific specifiers. */
+function loadTsModule(fileUrl, overrides = {}) {
+ const output = ts.transpileModule(readFileSync(fileUrl, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+ const module = { exports: {} };
+ const requireFrom = (specifier) => {
+  if (Object.hasOwn(overrides, specifier)) return overrides[specifier];
+  if (!specifier.startsWith('.')) throw new Error(`unexpected import ${specifier} in ${fileUrl.pathname}`);
+  return loadTsModule(new URL(specifier.endsWith('.ts') ? specifier : `${specifier}.ts`, fileUrl), overrides);
+ };
+ new Function('exports', 'require', 'module', output)(module.exports, requireFrom, module);
+ return module.exports;
+}
+const sourceUrl = (path) => new URL(path, root);
+const apiClientOverride = { ApiError: FakeApiError, apiFetch: async () => { throw new Error('network is not allowed in this test'); } };
+const listCoordinates = loadTsModule(sourceUrl('src/pods/patient-assignment/list-coordinates.ts'));
+const listing = loadTsModule(sourceUrl('src/pods/kinesiology-evolution/listing.ts'), { '../../shared/apiClient': apiClientOverride });
+const kinesiologyApi = loadTsModule(sourceUrl('src/pods/kinesiology-evaluation/api.ts'), { '../../shared/apiClient': apiClientOverride });
+
+const esc = (value) => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+async function html(value) {
+ value = await value;
+ if (value == null || value === false) return '';
+ if (Array.isArray(value)) return (await Promise.all(value.map(html))).join('');
+ return String(value);
+}
+/** Astro runtime shims used by the compiled page. */
+const runtime = {
+ $$createAstro: () => ({}), $$createComponent: (component) => component,
+ $$render: async (strings, ...values) => { let out = ''; for (let i = 0; i < strings.length; i++) out += strings[i] + await html(values[i]); return out; },
+ $$renderComponent: async (_result, _name, component, props, slots) => (typeof component === 'function' ? component({ createAstro: () => ({}) }, props, slots) : slots?.default?.() ?? ''),
+ $$addAttribute: (value, name) => (value === false || value == null ? '' : value === true ? ` ${name}` : ` ${name}="${esc(value)}"`),
+ $$spreadAttributes: (attributes) => Object.entries(attributes ?? {}).map(([name, value]) => (value == null || value === false ? '' : ` ${name}="${esc(value)}"`)).join(''),
+ $$maybeRenderHead: () => '', $$renderHead: () => '', $$unescapeHTML: (value) => value, $$Fragment: null, Fragment: null,
+};
+
+/** Compile an .astro page to CommonJS with its imports removed; the caller supplies every identifier the page uses. */
+async function compilePage(path, mocks) {
+ const result = await transform(await readFile(new URL(path, root), 'utf8'), { filename: path });
+ const ast = ts.createSourceFile('compiled-page.ts', result.code, ts.ScriptTarget.Latest, true);
+ const removals = ast.statements.filter((statement) => ts.isImportDeclaration(statement) || statement.getText(ast).startsWith('export const $$metadata'))
+  .map((statement) => [statement.getStart(ast), statement.getEnd()]);
+ let code = result.code;
+ for (const [start, end] of removals.reverse()) code = code.slice(0, start) + code.slice(end);
+ const output = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+ const exports = {};
+ new Function('exports', ...Object.keys(mocks), output)(exports, ...Object.values(mocks));
+ return exports.default;
+}
+
+/** Render the assignment page for one synthetic student. Returns HTML, a redirect string, and the backend call counts. */
+async function renderPage(scenario = {}) {
+ const {
+  permissions = READ_WRITE, contexts = { status: 'ok', items: [PAIR] }, drafts = [], url = LIST_URL, actionResults = {},
+  assignments = [assignment(), otherAssignment()], oralContexts = [], oralDrafts = [],
+ } = scenario;
+ const calls = { contexts: 0, drafts: 0, kinesiologyLists: 0, oralLists: 0 };
+ const actionNames = new Map();
+ const action = (name) => {
+  const fn = () => undefined;
+  fn.toString = () => `/_actions/${name}`;
+  actionNames.set(fn, name);
+  return fn;
+ };
+ const actions = Object.fromEntries(['createKinesiologyEvaluation', 'createOralSurgeryDraft', 'createHygieneDraft', 'createEndodonticsDraft'].map((name) => [name, action(name)]));
+ const pageUrl = new URL(url, 'https://fixture.invalid');
+ const actor = { sub: ids.actor, role: 'estudiante', permissions };
+ const Astro = {
+  params: { assignmentId: ASSIGNMENT_ID }, url: pageUrl,
+  cookies: { get: (name) => (name === 'session' ? { value: 'synthetic-session' } : undefined), set() {}, delete() {} },
+  getActionResult: (fn) => actionResults[actionNames.get(fn)],
+  request: new Request(pageUrl), response: { headers: new Headers() },
+  redirect: (href) => `REDIRECT:${href}`,
+ };
+ // The Endodontics helper is compiled only for students with the read grant, so other scenarios do not load it.
+ const endodontics = permissions.includes(READ)
+  ? loadTsModule(sourceUrl(helperPath), {
+   './api': {
+    listEndodonticsContexts: async () => {
+     calls.contexts += 1;
+     if (contexts instanceof Error) throw contexts;
+     return contexts;
+    },
+    listEndodonticsDrafts: async () => {
+     calls.drafts += 1;
+     if (drafts instanceof Error) throw drafts;
+     return drafts;
+    },
+   },
+   '../../shared/apiClient': { ApiError: FakeApiError },
+  })
+  : {};
+ const oralMatch = (items, subjectId, groupId) => items.some((item) => item.subject_id === subjectId && item.academic_group_id === groupId);
+ const page = await compilePage(pagePath, {
+  ...runtime,
+  actions, Layout: null, ApiError: FakeApiError, decodeJwt: () => actor,
+  listAssignedPatients: async (pageRequest) => ({ items: assignments, limit: pageRequest.limit, offset: pageRequest.offset }),
+  parseAssignmentListCoordinates: listCoordinates.parseAssignmentListCoordinates,
+  assignmentListCarrier: listCoordinates.assignmentListCarrier,
+  assignmentListQuery: listCoordinates.assignmentListQuery,
+  actionHrefWithContext: kinesiologyApi.actionHrefWithContext,
+  parseEvolutionListFilters: listing.parseEvolutionListFilters,
+  clinicalFilterCarrier: listing.clinicalFilterCarrier,
+  listEvaluations: async () => { calls.kinesiologyLists += 1; return []; },
+  listSubmittedEvaluations: async () => { calls.kinesiologyLists += 1; return []; },
+  listKinesiologyEvolutions: async () => [],
+  EVALUATION_STATUS_LABELS: { draft: 'Borrador', submitted: 'Enviada', validated: 'Validada' },
+  listOralSurgeryContexts: async () => ({ status: 'ok', items: oralContexts }),
+  isOralSurgeryContext: oralMatch,
+  listOralSurgeryDrafts: async () => { calls.oralLists += 1; return oralDrafts; },
+  listHygieneContexts: async () => ({ status: 'ok', items: [] }),
+  isHygieneContext: () => false,
+  listHygieneDrafts: async () => [],
+  loadEndodonticsAssignmentEntry: endodontics.loadEndodonticsAssignmentEntry,
+  endodonticsCreateFailureMessage: endodontics.endodonticsCreateFailureMessage,
+ });
+ const rendered = await html(page({ createAstro: () => Astro }, {}, {}));
+ return { html: rendered, calls };
+}
+
+const endodonticsSection = (rendered) => {
+ const match = rendered.match(/<section[^>]*aria-labelledby="endodontics-drafts-title"[^>]*>[\s\S]*?<\/section>/);
+ return match ? match[0] : null;
+};
+
+test('endodontics section stays hidden without the read grant, even with a matching context, and reads nothing', async () => {
+ for (const permissions of [[WRITE], []]) {
+  const { html: rendered, calls } = await renderPage({ permissions, drafts: [draft('30')] });
+  assert.equal(endodonticsSection(rendered), null, `permissions ${JSON.stringify(permissions)}`);
+  assert.doesNotMatch(rendered, /\/endodontics-drafts\//);
+  assert.doesNotMatch(rendered, /id="new-endodontics-draft"/);
+  assert.deepEqual({ contexts: calls.contexts, drafts: calls.drafts }, { contexts: 0, drafts: 0 });
+ }
+});
+
+test('endodontics section stays hidden without a matching context and never reads the drafts list', async () => {
+ const cases = [
+  { name: 'empty discovery', contexts: { status: 'ok', items: [] } },
+  { name: 'other subject and group pair', contexts: { status: 'ok', items: [{ subject_id: ids.otherSubject, academic_group_id: ids.group }] } },
+  { name: 'forbidden discovery', contexts: { status: 'forbidden' } },
+ ];
+ for (const scenario of cases) {
+  const { html: rendered, calls } = await renderPage({ contexts: scenario.contexts, drafts: [draft('30')] });
+  assert.equal(endodonticsSection(rendered), null, scenario.name);
+  assert.doesNotMatch(rendered, /id="new-endodontics-draft"/, scenario.name);
+  assert.equal(calls.drafts, 0, scenario.name);
+ }
+});
+
+test('list shows only this patient and origin subject/group drafts, in the order returned, with links and dates', async () => {
+ const drafts = [
+  draft('30'),
+  draft('29', { patient_id: ids.otherPatient }),
+  draft('28', { origin_group_id: ids.otherGroup }),
+  draft('27', { origin_subject_id: ids.otherSubject }),
+  draft('26', { updated_at: '2026-11-20T08:00:00.000Z' }),
+ ];
+ const { html: rendered, calls } = await renderPage({ drafts });
+ const section = endodonticsSection(rendered);
+ assert.ok(section, 'endodontics section is rendered');
+ const links = [...section.matchAll(/href="\/endodontics-drafts\/(\d+)\?assignment_id=17"/g)].map((match) => match[1]);
+ assert.deepEqual(links, ['30', '26']);
+ assert.ok(section.indexOf('href="/endodontics-drafts/30?') < section.indexOf('href="/endodontics-drafts/26?'));
+ assert.match(section, new RegExp(`creado ${dateText(draft('30').created_at).replaceAll('/', '\\/')}`));
+ assert.match(section, new RegExp(`actualizado ${dateText('2026-11-20T08:00:00.000Z').replaceAll('/', '\\/')}`));
+ // With an Endodontics context the Kinesiology fallback is off, so no Kinesiology list is read.
+ assert.equal(calls.kinesiologyLists, 0);
+ assert.doesNotMatch(rendered, /createKinesiologyEvaluation/);
+});
+
+test('cap note is always shown, and an empty list uses neutral wording with no absolute claim', async () => {
+ const empty = endodonticsSection((await renderPage({ drafts: [] })).html);
+ assert.ok(empty, 'section rendered with an empty list');
+ assert.match(empty, /Puede haber otros borradores que no aparecen aquí/);
+ assert.match(empty, /No aparecen borradores de esta asignación en la lista reciente/);
+ assert.doesNotMatch(empty, /\bno hay\b|ningún borrador|no tenés borradores|todavía no/i);
+
+ const filled = endodonticsSection((await renderPage({ drafts: [draft('30')] })).html);
+ assert.match(filled, /Puede haber otros borradores que no aparecen aquí/);
+ assert.match(filled, /hasta 50/);
+});
+
+test('a failed draft list shows a safe message and keeps the create form for writers', async () => {
+ const { html: rendered } = await renderPage({ drafts: new Error('backend internals SECRET-123') });
+ const section = endodonticsSection(rendered);
+ assert.ok(section, 'section still rendered');
+ assert.match(section, /No se pudieron cargar los borradores de Endodoncia/);
+ assert.doesNotMatch(section, /recarg/i, 'the failure copy must not point at a reload of a POST result');
+ assert.doesNotMatch(rendered, /SECRET-123/);
+ assert.match(section, /id="new-endodontics-draft"/);
+});
+
+test('an expired session on the draft list redirects to login like the other clinical lists', async () => {
+ const { html: rendered } = await renderPage({ drafts: new FakeApiError(401) });
+ assert.equal(rendered, `REDIRECT:/auth/login?returnTo=${encodeURIComponent(LIST_URL)}`);
+});
+
+test('create form exists only with the write grant and posts exactly assignment_id', async () => {
+ const { html: writer } = await renderPage({ drafts: [] });
+ const form = formDataFromHtml(writer, 'new-endodontics-draft');
+ assert.deepEqual([...form.data.entries()], [['assignment_id', ASSIGNMENT_ID]]);
+ assert.match(form.action, /_actions\/createEndodonticsDraft/);
+ // The action URL keeps the list context so the POST render finds this assignment beyond the first default page.
+ const actionQuery = new URL(form.action, 'https://fixture.invalid').searchParams;
+ assert.equal(actionQuery.get('limit'), '50');
+ assert.equal(actionQuery.get('offset'), '0');
+
+ const { html: reader } = await renderPage({ permissions: [READ], drafts: [] });
+ assert.ok(endodonticsSection(reader), 'read-only student still sees the list');
+ assert.doesNotMatch(reader, /id="new-endodontics-draft"/);
+});
+
+test('successful create redirects to the new draft with the assignment reference, and only for a matching context', async () => {
+ const success = { createEndodonticsDraft: { data: { success: true, id: '31', assignment_id: ASSIGNMENT_ID, patient_id: ids.patient, subject_id: ids.subject, academic_group_id: ids.group } } };
+ const { html: redirected } = await renderPage({ actionResults: success });
+ assert.equal(redirected, `REDIRECT:/endodontics-drafts/31?assignment_id=${ASSIGNMENT_ID}`);
+
+ const { html: notMatching } = await renderPage({ actionResults: success, contexts: { status: 'ok', items: [] } });
+ assert.doesNotMatch(notMatching, /^REDIRECT:/);
+});
+
+test('uncertain create shows a Spanish message that asks to check the list before creating another, without retrying', async () => {
+ const { html: rendered } = await renderPage({
+  actionResults: { createEndodonticsDraft: { data: { success: false, outcome: 'uncertain', error: 'ENGLISH-INTERNAL could not be confirmed' } } },
+ });
+ const section = endodonticsSection(rendered);
+ assert.match(section, /No pudimos confirmar si el borrador se creó/);
+ assert.match(section, /antes de crear otro, abrí la lista con el enlace de abajo/);
+ assert.doesNotMatch(section, /recargá|recargar|Recargá/i, 'a reload would re-submit this POST result');
+ assert.match(section, /href="\/my-patients\/17\?limit=50&amp;offset=0"/);
+ assert.doesNotMatch(rendered, /ENGLISH-INTERNAL|could not be confirmed/);
+});
+
+test('denied and rejected creates show safe Spanish messages without internal copy', async () => {
+ const denied = endodonticsSection((await renderPage({
+  actionResults: { createEndodonticsDraft: { data: { success: false, outcome: 'denied', error: 'You are not authorized' } } },
+ })).html);
+ assert.match(denied, /No tenés permiso para crear un borrador de Endodoncia en esta asignación/);
+ assert.doesNotMatch(denied, /not authorized/);
+
+ const rejected = endodonticsSection((await renderPage({
+  actionResults: { createEndodonticsDraft: { data: { success: false, outcome: 'rejected', error: 'The draft could not be created' } } },
+ })).html);
+ assert.match(rejected, /No se pudo crear el borrador de Endodoncia para esta asignación/);
+ assert.doesNotMatch(rejected, /could not be created/);
+});
+
+test('create guard resets on pageshow after back/forward cache restore', async () => {
+ const source = await readFile(new URL(pagePath, root), 'utf8');
+ const scripts = [...source.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]).filter((code) => code.includes('new-endodontics-draft'));
+ assert.equal(scripts.length, 1, 'one page script guards the Endodontics create form');
+ const js = ts.transpileModule(scripts[0], { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } }).outputText;
+
+ const button = { disabled: false, textContent: 'Crear nuevo borrador de Endodoncia' };
+ const listeners = {};
+ const form = {
+  querySelector: (selector) => (selector === 'button[type="submit"]' ? button : null),
+  addEventListener: (type, fn) => { listeners[type] = fn; },
+ };
+ const windowListeners = {};
+ vm.runInNewContext(js, {
+  document: { querySelectorAll: () => [], querySelector: (selector) => (selector === '#new-endodontics-draft' ? form : null) },
+  window: { addEventListener: (type, fn) => { windowListeners[type] = fn; } },
+ });
+ listeners.submit();
+ assert.equal(button.disabled, true);
+ assert.equal(button.textContent, 'Creando borrador…');
+ windowListeners.pageshow({ persisted: true });
+ assert.equal(button.disabled, false);
+ assert.equal(button.textContent, 'Crear nuevo borrador de Endodoncia');
+});
+
+test('Oral Surgery section of the page still renders as before alongside the Endodontics code path', async () => {
+ const { html: rendered, calls } = await renderPage({
+  permissions: ['oral-surgery-drafts:read', 'oral-surgery-drafts:write'],
+  oralContexts: [PAIR],
+  oralDrafts: [{ id: '41', version: '3', updated_at: iso, status: 'draft' }],
+ });
+ assert.equal(endodonticsSection(rendered), null);
+ assert.match(rendered, /<h2[^>]*id="oral-drafts-title"[^>]*>Borradores de Cirugía Oral I<\/h2>/);
+ assert.match(rendered, /href="\/oral-surgery-drafts\/41\?assignment_id=17&amp;/);
+ assert.match(rendered, /Abrir borrador · versión 3 · actualizado /);
+ assert.match(rendered, /Crear nuevo borrador de Cirugía Oral I/);
+ const oralForm = formDataFromHtml(rendered, 'new-draft');
+ const keys = [...oralForm.data.keys()];
+ for (const key of ['patient_id', 'subject_id', 'academic_group_id', 'assignment_id', 'limit', 'offset']) assert.ok(keys.includes(key), key);
+ assert.equal(oralForm.data.get('assignment_id'), ASSIGNMENT_ID);
+ assert.equal(calls.oralLists, 1);
+ assert.equal(calls.kinesiologyLists, 0);
+});
+
+test('an Endodontics discovery failure hides only Endodontics and the Kinesiology fallback and reads no drafts', async () => {
+ const { html: rendered, calls } = await renderPage({ contexts: new Error('discovery offline'), drafts: [draft('30')] });
+ assert.match(rendered, /No se pudo consultar Endodoncia para esta asignatura/);
+ assert.doesNotMatch(rendered, /No se pudo determinar qué ficha clínica corresponde a esta asignatura/);
+ assert.equal(endodonticsSection(rendered), null);
+ assert.doesNotMatch(rendered, /id="new-endodontics-draft"|id="new-draft"/);
+ assert.equal(calls.drafts, 0);
+ assert.equal(calls.kinesiologyLists, 0);
+});
+
+test('an Endodontics discovery failure keeps the Oral Surgery section that worked before', async () => {
+ const { html: rendered, calls } = await renderPage({
+  permissions: [...READ_WRITE, 'oral-surgery-drafts:read', 'oral-surgery-drafts:write'],
+  contexts: new Error('discovery offline'),
+  oralContexts: [PAIR],
+  oralDrafts: [{ id: '41', version: '3', updated_at: iso, status: 'draft' }],
+ });
+ assert.match(rendered, /<h2[^>]*id="oral-drafts-title"[^>]*>Borradores de Cirugía Oral I<\/h2>/);
+ assert.match(rendered, /Crear nuevo borrador de Cirugía Oral I/);
+ assert.match(rendered, /No se pudo consultar Endodoncia para esta asignatura/);
+ assert.doesNotMatch(rendered, /No se pudo determinar qué ficha clínica corresponde a esta asignatura/);
+ assert.equal(endodonticsSection(rendered), null);
+ assert.equal(calls.oralLists, 1);
+ assert.equal(calls.drafts, 0);
+});
