@@ -102,13 +102,15 @@ test('rejects content that JSON cannot round-trip unchanged before any create or
  let getterReads = 0;
  const withGetter = Object.defineProperty({}, 'pain', { enumerable: true, get: () => { getterReads += 1; return 1; } });
  const withHiddenKey = Object.defineProperty({}, 'pain', { enumerable: false, value: 1 });
+ const toJsonAccessorPrototype = Object.defineProperty(Object.create(null), 'toJSON', { get: () => { getterReads += 1; return () => 'changed'; } });
  const arrayWithExtraKey = Object.assign([1, 2], { note: 'x' });
  class List extends Array {}
  const nonJson = [
   ['Date', { taken_at: new Date(timestamp) }], ['Map', { answers: new Map() }], ['Set', { answers: new Set() }], ['RegExp', { pattern: /x/ }],
   ['class instance', { note: new Note() }], ['inherited toJSON', { pain: Object.create({ toJSON: () => 'changed' }) }],
   ['sparse array', { list: [1, , 3] }], ['array extra key', { list: arrayWithExtraKey }], ['array subclass', { list: List.from([1]) }],
-  ['accessor', withGetter], ['non-enumerable key', withHiddenKey], ['symbol key', { [Symbol('x')]: 1 }], ['own __proto__ key', JSON.parse('{"__proto__":{"polluted":true}}')],
+  ['accessor', withGetter], ['non-enumerable key', withHiddenKey], ['symbol key', { [Symbol('x')]: 1 }],
+  ['inherited toJSON accessor', { pain: Object.create(toJsonAccessorPrototype) }],
  ];
  for (const [name, value] of nonJson) {
   const create = await harness();
@@ -123,6 +125,11 @@ test('rejects content that JSON cannot round-trip unchanged before any create or
  const accepted = await harness([{ body: row({ id: '1', version: '4' }) }]);
  await accepted.api.replaceEndodonticsDraft('1', '3', nullPrototype, accepted.cookies);
  assert.deepEqual(accepted.requests[0].body, { expected_version: '3', content: { pain: { intensity: 2 }, list: [null, 'a', { b: false }] } });
+ // An own `__proto__` key is valid JSON and serializes unchanged, so it is accepted and sent as is.
+ const protoKey = JSON.parse('{"__proto__":{"a":1},"b":2}');
+ const ownProto = await harness([{ body: row({ id: '1', version: '4' }) }]);
+ await ownProto.api.replaceEndodonticsDraft('1', '3', protoKey, ownProto.cookies);
+ assert.deepEqual(ownProto.requests[0].body.content, JSON.parse('{"__proto__":{"a":1},"b":2}'));
 });
 
 test('replaces complete content with exact expected version without numeric conversion or retry', async () => {

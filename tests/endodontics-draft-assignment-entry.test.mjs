@@ -143,7 +143,10 @@ async function renderPage(scenario = {}) {
  const page = await compilePage(pagePath, {
   ...runtime,
   actions, Layout: null, ApiError: FakeApiError, decodeJwt: () => actor,
-  listAssignedPatients: async (pageRequest) => ({ items: assignments, limit: pageRequest.limit, offset: pageRequest.offset }),
+  listAssignedPatients: async (pageRequest) => {
+   if (assignments instanceof Error) throw assignments;
+   return { items: assignments, limit: pageRequest.limit, offset: pageRequest.offset };
+  },
   parseAssignmentListCoordinates: listCoordinates.parseAssignmentListCoordinates,
   assignmentListCarrier: listCoordinates.assignmentListCarrier,
   assignmentListQuery: listCoordinates.assignmentListQuery,
@@ -316,6 +319,13 @@ test('the consultation notice appears only where Endodontics applies or could no
   assert.doesNotMatch(rendered, /No pudimos confirmar si el borrador se creó/, name);
   assert.doesNotMatch(rendered, /id="new-endodontics-draft"/, name);
  }
+});
+
+test('the consultation notice stays when the assignment itself could not be loaded, since Endodontics is then undetermined', async () => {
+ const { html: rendered } = await renderPage({ url: `${LIST_URL}&endodontics_create=uncertain`, assignments: new Error('assignments offline') });
+ assert.match(rendered, /No pudimos confirmar si el borrador se creó/);
+ assert.match(rendered, /No se pudieron cargar las asignaciones y sus fichas/);
+ assert.doesNotMatch(rendered, /id="new-endodontics-draft"|assignments offline/);
 });
 
 test('an uncertain create with invalid list parameters still leaves the POST response with 303 and safe defaults', async () => {

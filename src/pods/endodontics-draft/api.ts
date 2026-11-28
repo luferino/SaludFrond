@@ -47,18 +47,26 @@ function prototypeDepth(value: object): number {
  for (let proto = Object.getPrototypeOf(value); proto !== null; proto = Object.getPrototypeOf(proto)) depth += 1;
  return depth;
 }
+/** Whether any prototype defines `toJSON`, read from descriptors so an accessor is never invoked. */
+function inheritsToJson(value: object): boolean {
+ for (let proto = Object.getPrototypeOf(value); proto !== null; proto = Object.getPrototypeOf(proto)) {
+  if (Object.getOwnPropertyDescriptor(proto, 'toJSON') !== undefined) return true;
+ }
+ return false;
+}
 /**
  * Own values of a plain JSON object or dense plain array, or null when serializing it would change or drop data:
- * built-ins and class instances (Date, Map, RegExp), sparse or decorated arrays, accessors, hidden or symbol keys,
- * and an own `__proto__` key. Descriptors are read directly, so getters never run.
+ * built-ins and class instances (Date, Map, RegExp), an inherited `toJSON`, sparse or decorated arrays, accessors,
+ * and hidden or symbol keys. Descriptors are read directly, so getters never run. An own `__proto__` key is plain
+ * JSON data and serializes unchanged, so it is accepted.
  */
 function jsonValues(value: object): unknown[] | null {
  const array = Array.isArray(value);
- if (prototypeDepth(value) > (array ? 2 : 1) || typeof (value as { toJSON?: unknown }).toJSON === 'function') return null;
+ if (prototypeDepth(value) > (array ? 2 : 1) || inheritsToJson(value)) return null;
  const values: unknown[] = [];
  for (const key of Reflect.ownKeys(value)) {
   if (array && key === 'length') continue;
-  if (typeof key === 'symbol' || key === '__proto__' || (array && key !== String(values.length))) return null;
+  if (typeof key === 'symbol' || (array && key !== String(values.length))) return null;
   const descriptor = Object.getOwnPropertyDescriptor(value, key);
   if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) return null;
   values.push(descriptor.value);

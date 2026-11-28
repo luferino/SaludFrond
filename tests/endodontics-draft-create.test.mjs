@@ -79,7 +79,7 @@ test('confirms a create only after the real transport validates the response con
  });
  assert.deepEqual(JSON.parse(JSON.stringify(ok.calls.posts)), [{ patient_id: patient, subject_id: subject, academic_group_id: group, content: {} }]);
  const other = '33333333-4444-4555-8666-777777777777';
- for (const [name, overrides] of [['patient', { patient_id: other }], ['subject', { origin_subject_id: other }], ['group', { origin_group_id: other }], ['malformed', { version: 1 }]]) {
+ for (const [name, overrides] of [['patient', { patient_id: other }], ['subject', { origin_subject_id: other }], ['group', { origin_group_id: other }], ['author', { author_id: otherStudent }], ['malformed', { version: 1 }]]) {
   const h = await harness({ pages: [[assignment]], transport: { draft: draft(overrides) } });
   const result = await h.handle({ assignment_id: '15' }, { cookies: h.cookies });
   assert.deepEqual(JSON.parse(JSON.stringify(result)), { success: false, outcome: 'uncertain', error: 'The draft creation could not be confirmed. Check the assignment before attempting another creation.' }, name);

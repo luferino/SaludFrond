@@ -185,8 +185,9 @@ if (hygieneResult?.data?.success && showHygiene && assignment && decimalId) {
 if (oralSurgeryResult?.data?.success && oralSurgeryEnabled && assignment && decimalId) {
 	return Astro.redirect(`/oral-surgery-drafts/${oralSurgeryResult.data.draft.id}?${new URLSearchParams({ assignment_id: assignment.id, ...assignmentListCarrier({ ...pagination, filters: listFilters }), ...clinicalFilterCarrier(query) })}`);
 }
-// The consultation notice is shown only where Endodontics applies or its discovery could not be decided, never for a hand-edited marker elsewhere.
-const showUncertainCreateNotice = reviewUncertainCreate && assignment !== null && (showEndodontics || endodonticsUnavailable || discoveryError);
+// The consultation notice is shown only where Endodontics applies or could not be decided (including a failed assignment load),
+// never for a hand-edited marker on an assignment without Endodontics or one that is not available.
+const showUncertainCreateNotice = reviewUncertainCreate && (loadError !== '' || (assignment !== null && (showEndodontics || endodonticsUnavailable || discoveryError)));
 const coordinates = { ...pagination, filters: listFilters };
 const listCarrier = assignmentListCarrier(coordinates);
 const listQuery = assignmentListQuery(coordinates);
