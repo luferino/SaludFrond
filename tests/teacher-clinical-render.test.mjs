@@ -68,6 +68,8 @@ async function render(path, options = {}) {
   listHygieneContexts: async () => { requests.push('hygiene-discovery'); if (options.hygieneDiscoveryFailure) throw new Error('offline'); return { status: 'ok', items: options.hygieneContexts ?? [] }; },
   isHygieneContext: (contexts, subjectId, groupId) => contexts.some((item) => item.subject_id === subjectId && item.academic_group_id === groupId),
   listHygieneDrafts: async () => { requests.push('hygiene-list'); return []; },
+  listEndodonticsContexts: async () => ({ status: 'ok', items: [] }),
+  listEndodonticsDrafts: async () => [],
   actionHrefWithContext: (action) => action,
   $$createAstro: () => ({}), $$createComponent: (component) => component,
   $$render: async (strings, ...values) => { let output = ''; for (let i = 0; i < strings.length; i++) output += strings[i] + await html(values[i]); return output; },

@@ -137,7 +137,7 @@ function statusOf(field: EditorFieldDescriptor): string {
 	<legend>Diagnóstico endodóntico</legend>
 	<input type="hidden" name={ENDODONTICS_FORM_MARKER} value={ENDODONTICS_FORM_VERSION} />
 	<p class="hint">Cualquier campo que escribas o cambies se envía con su valor; no hay controles extra. Sin cambios, nada se modifica. «Sin responder» y «Sin elegir» guardan nulo. En listas, desmarcar todas las opciones deja la lista vacía.</p>
-	<p class="hint">Las observaciones del docente no se editan aquí y se conservan. Las etiquetas en español son provisorias, pendientes de revisión clínica.</p>
+	<p class="hint">El campo de observaciones de control no se edita aquí y se conserva. Las etiquetas en español son provisorias, pendientes de revisión clínica.</p>
 	{GROUPS.map(([group, title]) => <fieldset class="group">
 		<legend>{title}</legend>
 		{fields.filter((field) => field.group === group).map((field) => <div class="field">
