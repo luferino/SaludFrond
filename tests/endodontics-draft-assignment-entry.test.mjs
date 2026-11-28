@@ -143,7 +143,10 @@ async function renderPage(scenario = {}) {
  const page = await compilePage(pagePath, {
   ...runtime,
   actions, Layout: null, ApiError: FakeApiError, decodeJwt: () => actor,
-  listAssignedPatients: async (pageRequest) => ({ items: assignments, limit: pageRequest.limit, offset: pageRequest.offset }),
+  listAssignedPatients: async (pageRequest) => {
+   if (assignments instanceof Error) throw assignments;
+   return { items: assignments, limit: pageRequest.limit, offset: pageRequest.offset };
+  },
   parseAssignmentListCoordinates: listCoordinates.parseAssignmentListCoordinates,
   assignmentListCarrier: listCoordinates.assignmentListCarrier,
   assignmentListQuery: listCoordinates.assignmentListQuery,
@@ -259,13 +262,20 @@ test('create form exists only with the write grant and posts exactly assignment_
  assert.doesNotMatch(reader, /id="new-endodontics-draft"/);
 });
 
-test('successful create redirects to the new draft with the assignment reference, and only for a matching context', async () => {
- const success = { createEndodonticsDraft: { data: { success: true, id: '31', assignment_id: ASSIGNMENT_ID, patient_id: ids.patient, subject_id: ids.subject, academic_group_id: ids.group } } };
- const { html: redirected } = await renderPage({ actionResults: success });
- assert.equal(redirected, `REDIRECT:/endodontics-drafts/31?assignment_id=${ASSIGNMENT_ID}`);
-
- const { html: notMatching } = await renderPage({ actionResults: success, contexts: { status: 'ok', items: [] } });
- assert.doesNotMatch(notMatching, /^REDIRECT:/);
+test('a confirmed create on POST redirects with 303 to the new draft before any read, even when discovery fails afterwards', async () => {
+ const data = { success: true, id: '31', assignment_id: ASSIGNMENT_ID, patient_id: ids.patient, subject_id: ids.subject, academic_group_id: ids.group };
+ const noReads = { contexts: 0, drafts: 0, kinesiologyLists: 0, oralLists: 0 };
+ for (const contexts of [{ status: 'ok', items: [PAIR] }, { status: 'ok', items: [] }, new Error('discovery offline')]) {
+  const result = await renderPage({ method: 'POST', url: `${LIST_URL}&extra=SECRET`, actionResults: { createEndodonticsDraft: { data } }, contexts });
+  assert.equal(result.html, `REDIRECT:/endodontics-drafts/31?assignment_id=${ASSIGNMENT_ID}`);
+  assert.equal(result.redirectStatus, 303);
+  assert.deepEqual(result.calls, noReads);
+ }
+ // A success reported for another assignment is not followed from this page, and a GET never acts on an action result.
+ const otherAssignment = await renderPage({ method: 'POST', actionResults: { createEndodonticsDraft: { data: { ...data, assignment_id: '18' } } } });
+ assert.doesNotMatch(otherAssignment.html, /^REDIRECT:/);
+ const get = await renderPage({ actionResults: { createEndodonticsDraft: { data } } });
+ assert.doesNotMatch(get.html, /^REDIRECT:/);
 });
 
 test('uncertain create responds to POST with 303 to a consultation GET even if discovery would fail', async () => {
@@ -296,6 +306,40 @@ test('the consultation GET and its reload show the recent list but no immediate 
  assert.match(unavailable.html, /No pudimos confirmar si el borrador se creó/);
  assert.match(unavailable.html, /No se pudo consultar Endodoncia para esta asignatura/);
  assert.doesNotMatch(unavailable.html, /id="new-endodontics-draft"/);
+});
+
+test('the consultation notice appears only where Endodontics applies or could not be determined', async () => {
+ const url = `${LIST_URL}&endodontics_create=uncertain`;
+ for (const [name, scenario] of [
+  ['no matching context', { contexts: { status: 'ok', items: [] } }],
+  ['forbidden discovery', { contexts: { status: 'forbidden' } }],
+  ['assignment not available', { assignments: [] }],
+ ]) {
+  const { html: rendered } = await renderPage({ url, ...scenario });
+  assert.doesNotMatch(rendered, /No pudimos confirmar si el borrador se creó/, name);
+  assert.doesNotMatch(rendered, /id="new-endodontics-draft"/, name);
+ }
+});
+
+test('the consultation notice stays when the assignment itself could not be loaded, since Endodontics is then undetermined', async () => {
+ const { html: rendered } = await renderPage({ url: `${LIST_URL}&endodontics_create=uncertain`, assignments: new Error('assignments offline') });
+ assert.match(rendered, /No pudimos confirmar si el borrador se creó/);
+ assert.match(rendered, /No se pudieron cargar las asignaciones y sus fichas/);
+ assert.doesNotMatch(rendered, /id="new-endodontics-draft"|assignments offline/);
+});
+
+test('an uncertain create with invalid list parameters still leaves the POST response with 303 and safe defaults', async () => {
+ const actionResults = { createEndodonticsDraft: { data: { success: false, outcome: 'uncertain', error: 'ENGLISH-INTERNAL' } } };
+ const noReads = { contexts: 0, drafts: 0, kinesiologyLists: 0, oralLists: 0 };
+ for (const [url, expected] of [
+  ['/my-patients/17?limit=abc&offset=0', 'REDIRECT:/my-patients/17?limit=50&offset=0&endodontics_create=uncertain'],
+  ['/my-patients/17?limit=25&offset=25&evaluation_id=abc', 'REDIRECT:/my-patients/17?limit=25&offset=25&endodontics_create=uncertain'],
+ ]) {
+  const result = await renderPage({ method: 'POST', url, actionResults });
+  assert.equal(result.redirectStatus, 303, url);
+  assert.equal(result.html, expected, url);
+  assert.deepEqual(result.calls, noReads, url);
+ }
 });
 
 test('the consultation marker does not change the Oral Surgery form or reveal Endodontics without its grant', async () => {

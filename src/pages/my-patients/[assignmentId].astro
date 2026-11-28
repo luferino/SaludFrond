@@ -71,6 +71,10 @@ if (endodonticsPostResult?.data?.success === false && endodonticsPostResult.data
 	reviewQuery.set(createUncertainKey, 'uncertain');
 	return Astro.redirect(`/my-patients/${assignmentId}?${reviewQuery}`, 303);
 }
+if (endodonticsPostResult?.data?.success === true && endodonticsPostResult.data.assignment_id === assignmentId) {
+	// A confirmed create already resolved this assignment; redirect before reads whose failure would strand the browser on the POST response.
+	return Astro.redirect(`/endodontics-drafts/${endodonticsPostResult.data.id}?${new URLSearchParams({ assignment_id: assignmentId })}`, 303);
+}
 try {
 	const coordinates = parseAssignmentListCoordinates(query);
 	pagination = { limit: coordinates.limit, offset: coordinates.offset };
@@ -181,9 +185,9 @@ if (hygieneResult?.data?.success && showHygiene && assignment && decimalId) {
 if (oralSurgeryResult?.data?.success && oralSurgeryEnabled && assignment && decimalId) {
 	return Astro.redirect(`/oral-surgery-drafts/${oralSurgeryResult.data.draft.id}?${new URLSearchParams({ assignment_id: assignment.id, ...assignmentListCarrier({ ...pagination, filters: listFilters }), ...clinicalFilterCarrier(query) })}`);
 }
-if (endodonticsResult?.data?.success && showEndodontics && assignment && decimalId) {
-	return Astro.redirect(`/endodontics-drafts/${endodonticsResult.data.id}?${new URLSearchParams({ assignment_id: assignment.id })}`);
-}
+// The consultation notice is shown only where Endodontics applies or could not be decided (including a failed assignment load),
+// never for a hand-edited marker on an assignment without Endodontics or one that is not available.
+const showUncertainCreateNotice = reviewUncertainCreate && (loadError !== '' || (assignment !== null && (showEndodontics || endodonticsUnavailable || discoveryError)));
 const coordinates = { ...pagination, filters: listFilters };
 const listCarrier = assignmentListCarrier(coordinates);
 const listQuery = assignmentListQuery(coordinates);
@@ -209,7 +213,7 @@ const createEndodonticsHref = showEndodontics ? actionHrefWithContext(actions.cr
 ---
 <Layout>
 	<main class="clinical-page" aria-labelledby="title">
-		{reviewUncertainCreate && <p class="notice error" role="alert">{endodonticsCreateFailureMessage('uncertain')}</p>}
+		{showUncertainCreateNotice && <p class="notice error" role="alert">{endodonticsCreateFailureMessage('uncertain')}</p>}
 		{filterError && <p class="notice error" role="alert">{filterError}</p>}
 		<p class="eyebrow"><a href={`/my-patients?${listQuery}`}>Mis pacientes asignados</a> / {discoveryError || (endodonticsUnavailable && !showOral && !showHygiene) ? 'Ficha clínica' : stacked || (showEndodontics && (showOral || showHygiene)) ? 'Odontología' : showOral ? 'Cirugía Oral I' : showHygiene ? 'Higiene y Preventiva II' : showEndodontics ? 'Endodoncia' : 'Ficha kinésica inicial'}</p>
 		{unavailable ? <section class="notice" role="status">

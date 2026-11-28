@@ -52,6 +52,8 @@ export async function loadEndodonticsStudentSnapshot(draftId: string, assignment
  } catch (error) {
   return { status: unavailableFor(error) };
  }
+ // Defense in depth: the transport already checks the id, but this helper must never expose another draft as the requested one.
+ if (draft.id !== draftId) return { status: 'uncertain' };
  if (draft.author_id !== actor.id) return { status: 'denied' };
 
  try {
