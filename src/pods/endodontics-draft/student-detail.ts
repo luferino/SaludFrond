@@ -37,8 +37,11 @@ function unavailableFor(error: unknown): Exclude<EndodonticsStudentDetailResult[
  return 'uncertain';
 }
 
-/** Build a content-free read model after visible-draft, author, active-assignment and origin-context checks. */
-export async function loadEndodonticsStudentDetail(draftId: string, assignmentId: string, cookies: AstroCookies): Promise<EndodonticsStudentDetailResult> {
+/** Return the authorized same-request snapshot; content is exposed only after all read-scope checks pass. */
+export async function loadEndodonticsStudentSnapshot(draftId: string, assignmentId: string, cookies: AstroCookies): Promise<
+ | { status: 'visible'; draft: EndodonticsDraft; lock: 'open' | 'closed' | 'unknown'; canEdit: boolean }
+ | { status: 'denied' | 'unavailable' | 'uncertain' }
+> {
  const actor = studentActor(cookies);
  if (!actor) return { status: 'denied' };
  if (!validId(draftId) || !validId(assignmentId)) return { status: 'unavailable' };
@@ -67,16 +70,18 @@ export async function loadEndodonticsStudentDetail(draftId: string, assignmentId
    return { status: 'unavailable' };
   }
 
-  // Write permission affects controls only; a confirmed visible draft remains readable without it.
+  // Read scope is independent of write permission; read-only callers still receive this authorized snapshot.
   const lock = actor.canWrite ? await getEndodonticsLockState(draft.id, cookies, true) : 'unknown';
-  const { content: _content, ...readModel } = draft;
-  return {
-   status: 'visible',
-   draft: { ...readModel, status: 'draft' },
-   lock,
-   canEdit: actor.canWrite && lock === 'open',
-  };
+  return { status: 'visible', draft, lock, canEdit: actor.canWrite && lock === 'open' };
  } catch (error) {
   return { status: unavailableFor(error) };
  }
+}
+
+/** Preserve the existing content-free student read model for current callers. */
+export async function loadEndodonticsStudentDetail(draftId: string, assignmentId: string, cookies: AstroCookies): Promise<EndodonticsStudentDetailResult> {
+ const snapshot = await loadEndodonticsStudentSnapshot(draftId, assignmentId, cookies);
+ if (snapshot.status !== 'visible') return snapshot;
+ const { content: _content, ...readModel } = snapshot.draft;
+ return { status: 'visible', draft: { ...readModel, status: 'draft' }, lock: snapshot.lock, canEdit: snapshot.canEdit };
 }
