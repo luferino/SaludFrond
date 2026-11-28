@@ -17,7 +17,7 @@ export type EndodonticsCreateOutcome = 'denied' | 'rejected' | 'uncertain';
 export function endodonticsCreateFailureMessage(outcome: EndodonticsCreateOutcome): string {
  if (outcome === 'denied') return 'No tenés permiso para crear un borrador de Endodoncia en esta asignación.';
  if (outcome === 'rejected') return 'No se pudo crear el borrador de Endodoncia para esta asignación.';
- return 'No pudimos confirmar si el borrador se creó. Cada creación agrega un borrador nuevo: antes de crear otro, abrí la lista con el enlace de abajo y revisá si aparece.';
+ return 'No pudimos confirmar si el borrador se creó. Revisá la lista de borradores recientes. Que no aparezca en la lista no confirma que no se haya creado.';
 }
 
 /** Exact subject and group match, as the student-context and student-detail resolvers already require. */

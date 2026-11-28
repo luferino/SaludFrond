@@ -55,6 +55,22 @@ const mayReadOralSurgery = Array.isArray(permissions) && permissions.includes('o
 const mayReadHygiene = Array.isArray(permissions) && permissions.includes('hygiene-preventive-drafts:read');
 const mayReadEndodontics = Array.isArray(permissions) && permissions.includes('endodontics-drafts:read');
 const mayWriteEndodontics = Array.isArray(permissions) && permissions.includes('endodontics-drafts:write');
+const createUncertainKey = 'endodontics_create';
+const reviewUncertainCreate = decimalId && mayReadEndodontics && Astro.request.method === 'GET' && query.get(createUncertainKey) === 'uncertain';
+const endodonticsPostResult = decimalId && Astro.request.method === 'POST' ? Astro.getActionResult(actions.createEndodonticsDraft) : undefined;
+if (endodonticsPostResult?.data?.success === false && endodonticsPostResult.data.outcome === 'uncertain') {
+	// Settle the POST before any fresh reads, which could fail after the backend has inserted the draft.
+	let reviewQuery = new URLSearchParams(assignmentListQuery({ ...pagination, filters: listFilters }));
+	try {
+		reviewQuery = new URLSearchParams(assignmentListQuery(parseAssignmentListCoordinates(query)));
+		parseEvolutionListFilters(query);
+		for (const [key, value] of Object.entries(clinicalFilterCarrier(query))) reviewQuery.set(key, value);
+	} catch {
+		// Invalid list parameters must not leave the browser on the POST response.
+	}
+	reviewQuery.set(createUncertainKey, 'uncertain');
+	return Astro.redirect(`/my-patients/${assignmentId}?${reviewQuery}`, 303);
+}
 try {
 	const coordinates = parseAssignmentListCoordinates(query);
 	pagination = { limit: coordinates.limit, offset: coordinates.offset };
@@ -193,6 +209,7 @@ const createEndodonticsHref = showEndodontics ? actionHrefWithContext(actions.cr
 ---
 <Layout>
 	<main class="clinical-page" aria-labelledby="title">
+		{reviewUncertainCreate && <p class="notice error" role="alert">{endodonticsCreateFailureMessage('uncertain')}</p>}
 		{filterError && <p class="notice error" role="alert">{filterError}</p>}
 		<p class="eyebrow"><a href={`/my-patients?${listQuery}`}>Mis pacientes asignados</a> / {discoveryError || (endodonticsUnavailable && !showOral && !showHygiene) ? 'Ficha clínica' : stacked || (showEndodontics && (showOral || showHygiene)) ? 'Odontología' : showOral ? 'Cirugía Oral I' : showHygiene ? 'Higiene y Preventiva II' : showEndodontics ? 'Endodoncia' : 'Ficha kinésica inicial'}</p>
 		{unavailable ? <section class="notice" role="status">
@@ -309,11 +326,8 @@ const createEndodonticsHref = showEndodontics ? actionHrefWithContext(actions.cr
 			</section> : null}
 			{showEndodontics && endodontics && !filterError ? <section aria-labelledby="endodontics-drafts-title">
 				<h2 id="endodontics-drafts-title">Borradores de Endodoncia</h2>
-				{endodonticsResult?.data?.success === false && <>
-					<p class="error" role="alert">{endodonticsCreateFailureMessage(endodonticsResult.data.outcome)}</p>
-					{endodonticsResult.data.outcome === 'uncertain' && <p><a href={`/my-patients/${assignment.id}?${listQuery}`}>Revisar la lista de borradores de esta asignación</a></p>}
-				</>}
-				{endodontics.canCreate && <form method="POST" action={createEndodonticsHref} id="new-endodontics-draft">
+				{endodonticsResult?.data?.success === false && endodonticsResult.data.outcome !== 'uncertain' && <p class="error" role="alert">{endodonticsCreateFailureMessage(endodonticsResult.data.outcome)}</p>}
+				{endodontics.canCreate && !reviewUncertainCreate && <form method="POST" action={createEndodonticsHref} id="new-endodontics-draft">
 					<input type="hidden" name="assignment_id" value={assignment.id} />
 					<button class="button" type="submit">Crear nuevo borrador de Endodoncia</button>
 					<p class="hint">Cada creación inicia un borrador nuevo. Para continuar uno existente, abrilo desde la lista.</p>
