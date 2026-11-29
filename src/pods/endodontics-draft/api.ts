@@ -1,5 +1,6 @@
 import type { AstroCookies } from 'astro';
 import { ApiError, apiFetch } from '../../shared/apiClient';
+import { isUuidV4 } from './create-idempotency';
 
 export { ApiError };
 
@@ -143,13 +144,20 @@ export async function getEndodonticsDraft(id: string, cookies: AstroCookies): Pr
  return checkedDraft(await apiFetch<unknown>(`/endodontics-drafts/${id}`, { cookies }), { id });
 }
 
-export async function createEndodonticsDraft(input: EndodonticsContext & { content: unknown }, cookies: AstroCookies): Promise<EndodonticsDraft> {
+/**
+ * `options.idempotencyKey` must be a UUID v4. A keyed POST sends it as `Idempotency-Key` through apiFetch and is never
+ * retried here; the backend replays or conflicts on the key.
+ */
+export async function createEndodonticsDraft(input: EndodonticsContext & { content: unknown }, cookies: AstroCookies, options: { idempotencyKey?: string } = {}): Promise<EndodonticsDraft> {
  const context = { patient_id: input.patient_id, subject_id: input.subject_id, academic_group_id: input.academic_group_id };
  validContext(context);
  if (!validContent(input.content)) throw new Error('Endodontics content must be a JSON object.');
- const result = await apiFetch<unknown>('/endodontics-drafts', {
-  method: 'POST', body: { ...context, content: input.content }, cookies,
- });
+ const body = { ...context, content: input.content };
+ const { idempotencyKey } = options;
+ if (idempotencyKey !== undefined && !isUuidV4(idempotencyKey)) throw new Error('Endodontics idempotency key is invalid.');
+ const result = await apiFetch<unknown>('/endodontics-drafts', idempotencyKey === undefined
+  ? { method: 'POST', body, cookies }
+  : { method: 'POST', body, cookies, headers: { 'Idempotency-Key': idempotencyKey } });
  return checkedDraft(result, { context });
 }
 

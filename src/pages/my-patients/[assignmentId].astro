@@ -336,7 +336,7 @@ const createEndodonticsHref = showEndodontics ? actionHrefWithContext(actions.cr
 			</section> : null}
 			{showEndodontics && endodontics && !filterError ? <section aria-labelledby="endodontics-drafts-title">
 				<h2 id="endodontics-drafts-title">Borradores de Endodoncia</h2>
-				{endodonticsResult?.data?.success === false && endodonticsResult.data.outcome !== 'uncertain' && <p class="error" role="alert">{endodonticsCreateFailureMessage(endodonticsResult.data.outcome)}</p>}
+				{endodonticsResult?.data?.success === false && endodonticsResult.data.outcome !== 'uncertain' && <p class="error" role="alert">{endodonticsResult.data.reason === 'idempotency_conflict' ? endodonticsResult.data.error : endodonticsCreateFailureMessage(endodonticsResult.data.outcome)}</p>}
 				{endodontics.canCreate && !reviewUncertainCreate && <form method="POST" action={createEndodonticsHref} id="new-endodontics-draft">
 					<input type="hidden" name="assignment_id" value={assignment.id} />
 					<button class="button" type="submit">Crear nuevo borrador de Endodoncia</button>

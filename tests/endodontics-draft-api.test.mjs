@@ -22,9 +22,12 @@ const row = (overrides = {}) => ({
 
 async function harness(responses = []) {
  const requests = [];
- const cookies = { get: (name) => name === 'session' ? { value: 'token' } : undefined, delete() {} };
+ const headers = [];
+ const deleted = [];
+ const cookies = { get: (name) => name === 'session' ? { value: 'token' } : undefined, delete(name) { deleted.push(name); } };
  const sandbox = vm.createContext({ URL, Response, Error, Date, BigInt, Set, fetch: async (url, init) => {
   requests.push({ url, method: init.method, body: init.body === undefined ? undefined : JSON.parse(init.body) });
+  headers.push(init.headers);
   const response = responses.shift();
   if (!response) throw new Error(`Unexpected request ${init.method} ${url}`);
   return Response.json(response.body, { status: response.status ?? 200 });
@@ -48,7 +51,7 @@ async function harness(responses = []) {
  }
  const mod = await compile(new URL(apiPath, root).href);
  await mod.evaluate();
- return { api: mod.namespace, cookies, requests, ApiError: mod.namespace.ApiError };
+ return { api: mod.namespace, cookies, requests, headers, deleted, ApiError: mod.namespace.ApiError };
 }
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
@@ -151,4 +154,57 @@ test('replaces complete content with exact expected version without numeric conv
  const unchanged = await harness([{ body: row({ id: '1', version: '3' }) }]);
  await assert.rejects(unchanged.api.replaceEndodonticsDraft('1', '3', {}, unchanged.cookies), /could not be confirmed/);
  assert.equal(unchanged.requests.length, 1);
+});
+
+const KEY = '6f1c2b8e-4d3a-4f5b-9c7d-8e9f0a1b2c3d';
+const createInput = { patient_id: patient, subject_id: subject, academic_group_id: group, content: {} };
+
+test('a keyed create sends one UUID v4 Idempotency-Key header and the unchanged body', async () => {
+ const h = await harness([{ status: 201, body: row({ version: '1' }) }]);
+ await h.api.createEndodonticsDraft(createInput, h.cookies, { idempotencyKey: KEY });
+ assert.equal(h.headers[0]['Idempotency-Key'], KEY);
+ assert.equal(h.headers[0].Authorization, 'Bearer token');
+ assert.deepEqual(h.requests, [{ url: 'https://backend.invalid/endodontics-drafts', method: 'POST', body: createInput }]);
+});
+
+test('a keyed create confirms a 200 replay and a 201 insert through the same validated response', async () => {
+ for (const status of [200, 201]) {
+  const h = await harness([{ status, body: row({ version: '1' }) }]);
+  const draft = await h.api.createEndodonticsDraft(createInput, h.cookies, { idempotencyKey: KEY });
+  assert.equal(draft.id, '9223372036854775807', String(status));
+ }
+});
+
+test('a keyed create maps 400, 404, 409 and 500 to typed ApiErrors and never retries', async () => {
+ for (const [status, code, message] of [
+  [400, 'VALIDATION_ERROR', 'Idempotency-Key must be a UUID v4'],
+  [404, 'NOT_FOUND', 'Assignment not found'],
+  [409, 'CONFLICT', 'Idempotency-Key was already used with a different request'],
+  [500, 'INTERNAL', 'boom'],
+ ]) {
+  const h = await harness([{ status, body: { error: { code, message } } }]);
+  await assert.rejects(h.api.createEndodonticsDraft(createInput, h.cookies, { idempotencyKey: KEY }), (error) => error instanceof h.ApiError && error.status === status && error.code === code && error.message === message, String(status));
+  assert.equal(h.requests.length, 1, String(status));
+ }
+});
+
+test('an unkeyed create sends no Idempotency-Key header and keeps the shared transport body', async () => {
+ const h = await harness([{ status: 201, body: row({ version: '1' }) }]);
+ await h.api.createEndodonticsDraft(createInput, h.cookies);
+ assert.equal(h.headers[0]['Idempotency-Key'], undefined);
+ assert.deepEqual(h.requests[0].body, createInput);
+});
+
+test('a keyed 401 clears the session cookie exactly like the shared client', async () => {
+ const h = await harness([{ status: 401, body: { error: { code: 'UNAUTHORIZED', message: 'expired' } } }]);
+ await assert.rejects(h.api.createEndodonticsDraft(createInput, h.cookies, { idempotencyKey: KEY }), (error) => error.status === 401 && error.code === 'UNAUTHORIZED');
+ assert.deepEqual(h.deleted, ['session']);
+});
+
+test('a keyed create rejects a non-UUID-v4 key before any request is sent', async () => {
+ for (const key of ['not-a-uuid', '6f1c2b8e-4d3a-1f5b-9c7d-8e9f0a1b2c3d']) {
+  const h = await harness();
+  await assert.rejects(h.api.createEndodonticsDraft(createInput, h.cookies, { idempotencyKey: key }), /idempotency key is invalid/);
+  assert.equal(h.requests.length, 0, key);
+ }
 });
