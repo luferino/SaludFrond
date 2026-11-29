@@ -228,6 +228,9 @@ test('an uncertain outcome keeps the cookie, and the retry sends the same key', 
   'server error': { status: 500, error: { code: 'INTERNAL', message: 'boom' } },
   'network error': { networkError: true },
   'mismatched row': { status: 201, draft: draftRow({ patient_id: '33333333-4444-4555-8666-777777777777' }) },
+  'other author': { status: 201, draft: draftRow({ author_id: otherStudent }) },
+  'request timeout 408': { status: 408, error: { code: 'REQUEST_TIMEOUT', message: 'timeout' } },
+  'rate limit 429': { status: 429, error: { code: 'TOO_MANY_REQUESTS', message: 'slow down' } },
  };
  for (const [name, transport] of Object.entries(failures)) {
   const h = await harness({ pages: [[assignment], [assignment]], transport });

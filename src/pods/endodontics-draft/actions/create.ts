@@ -32,7 +32,8 @@ function idempotencyConflict(error: unknown): boolean {
 
 /**
  * Creates exactly one empty draft for this explicit invocation and never retries a POST. The Idempotency-Key cookie is
- * kept for uncertain outcomes so the next create replays the same attempt; any 4xx clears it.
+ * kept for uncertain outcomes (including 408 and 429) so the next create replays the same attempt; a known rejection
+ * clears it.
  */
 export async function handleCreateEndodonticsDraft(input: Record<string, unknown>, context: { cookies: AstroCookies }): Promise<EndodonticsCreateResult> {
  if (Object.keys(input).length !== INPUT_KEYS.length || INPUT_KEYS.some((key) => !Object.hasOwn(input, key))) {
@@ -65,8 +66,8 @@ export async function handleCreateEndodonticsDraft(input: Record<string, unknown
    academic_group_id: assignment.academic_group_id,
   };
  } catch (error) {
-  if (error instanceof ApiError && error.status >= 400 && error.status < 500) clearCreateKey(context.cookies, assignment.id);
   if (knownRejection(error)) {
+   clearCreateKey(context.cookies, assignment.id);
    if (idempotencyConflict(error)) return { success: false, outcome: 'rejected', error: ENDO_CREATE_COPY.conflict, reason: 'idempotency_conflict' };
    return { success: false, outcome: 'rejected', error: ENDO_CREATE_COPY.rejected };
   }
