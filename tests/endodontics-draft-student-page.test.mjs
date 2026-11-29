@@ -87,7 +87,7 @@ function backend(state) {
 
 /** Real pods compiled from source: the registry, the snapshot, the codec and the JWT helper, with an isolated fetch. */
 async function world(state) {
- const sandbox = vm.createContext({ URL, URLSearchParams, Response, Error, Date, BigInt, atob, FormData, fetch: backend(state) });
+ const sandbox = vm.createContext({ URL, URLSearchParams, Response, Error, Date, BigInt, atob, FormData, crypto: globalThis.crypto, fetch: backend(state) });
  const cache = new Map();
  const synthetic = (names, values) => new vm.SyntheticModule(names, function () { for (const name of names) this.setExport(name, values[name]); }, { context: sandbox });
  function modules(identifier) {
