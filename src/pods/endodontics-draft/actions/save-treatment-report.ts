@@ -39,7 +39,7 @@ function parseMeta(form: unknown): { meta: Meta; fields: FormData; removals: str
   || !(expectedReport === 'absent' || validId(expectedReport))) return undefined;
  return { meta: { draft_id: values.draft_id, assignment_id: values.assignment_id, expected_version: values.expected_version, expected_report_version: expectedReport }, fields, removals };
 }
-function failed(outcome: Outcome, error = ENDO_TREATMENT_REPORT_SAVE_COPY[outcome]): EndodonticsTreatmentReportSaveResult { return { success: false, outcome, error }; }
+function failed(outcome: Outcome, error: string = ENDO_TREATMENT_REPORT_SAVE_COPY[outcome]): EndodonticsTreatmentReportSaveResult { return { success: false, outcome, error }; }
 function knownRejection(error: unknown): boolean { return error instanceof ApiError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status); }
 
 /** One authorized draft snapshot + same-request report GET + at most one exact-version POST/PATCH. */
