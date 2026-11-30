@@ -3,6 +3,8 @@ export const prerender = false;
 import { actions, isInputError } from 'astro:actions';
 import Layout from '../../layouts/Layout.astro';
 import EndodonticsDiagnosticFields from '../../components/clinical/EndodonticsDiagnosticFields.astro';
+import EndodonticsTreatmentReportFields from '../../components/clinical/EndodonticsTreatmentReportFields.astro';
+import { ApiError, getEndodonticsTreatmentReport } from '../../pods/endodontics-draft/api';
 import { loadEndodonticsStudentSnapshot } from '../../pods/endodontics-draft/student-detail';
 import { isTokenValid } from '../../shared/jwt';
 
@@ -22,6 +24,12 @@ const COPY = {
 	inputInvalid: 'Los datos enviados no son válidos. Recargá la página e intentá nuevamente.',
 	unsavedTitle: 'Valores no guardados',
 	unsavedHint: 'Estos valores no se guardaron y no se enviarán con la versión actual. Copialos antes de recargar.',
+	reportSaved: 'Informe de tratamiento guardado.',
+	reportDenied: 'No tenés autorización para guardar este informe.',
+	reportRejected: 'No se pudo guardar el informe. Revisá los datos e intentá nuevamente.',
+	reportConflict: 'El informe cambió o se cerró en otra sesión. Revisá el informe guardado antes de volver a editar.',
+	reportUncertain: 'No se pudo confirmar el guardado. Revisá el informe guardado antes de volver a intentar.',
+	reportUnavailable: 'No se pudo verificar el informe de tratamiento. El diagnóstico sigue disponible; el informe no está habilitado para editar.',
 };
 const SAVE_COPY = { denied: COPY.saveDenied, rejected: COPY.saveRejected, conflict: COPY.saveConflict, uncertain: COPY.saveUncertain };
 
@@ -45,6 +53,14 @@ if (saveData?.success) {
 const saveFailure = saveData?.success === false ? saveData : undefined;
 let saveError = saveFailure ? SAVE_COPY[saveFailure.outcome] : '';
 if (saveResult?.error) saveError = isInputError(saveResult.error) ? COPY.inputInvalid : COPY.saveUncertain;
+const reportResult = Astro.getActionResult(actions.saveEndodonticsTreatmentReport);
+const reportResultData = reportResult?.data;
+if (reportResultData?.success && reportResultData.draft_id === id && /^[1-9]\d{0,18}$/.test(assignmentId)) {
+	return Astro.redirect(`/endodontics-drafts/${encodeURIComponent(id)}?${new URLSearchParams({ assignment_id: assignmentId, report_saved: reportResultData.version })}`);
+}
+const reportFailure = reportResultData?.success === false ? reportResultData : undefined;
+let reportError = reportFailure ? ({ denied: COPY.reportDenied, rejected: COPY.reportRejected, conflict: COPY.reportConflict, uncertain: COPY.reportUncertain }[reportFailure.outcome] ?? COPY.reportUncertain) : '';
+if (reportResult?.error) reportError = isInputError(reportResult.error) ? COPY.reportRejected : COPY.reportUncertain;
 
 // The authorized snapshot is the only source of draft content; a read failure never exposes partial content.
 let snapshot: Awaited<ReturnType<typeof loadEndodonticsStudentSnapshot>>;
@@ -54,7 +70,7 @@ try {
 	snapshot = { status: 'uncertain' };
 }
 // An expired or cleared session (the API client clears it on 401) goes to login rather than a misleading message.
-if (snapshot.status !== 'visible' && !Astro.cookies.get('session')?.value) return Astro.redirect(loginRedirect);
+if (!Astro.cookies.get('session')?.value) return Astro.redirect(loginRedirect);
 
 const visible = snapshot.status === 'visible' ? snapshot : undefined;
 const draft = visible?.draft;
@@ -66,6 +82,23 @@ const unsaved = visible && saveFailure?.submitted ? saveFailure.submitted : unde
 const saved = Astro.url.searchParams.get('saved') === '1';
 const unchanged = Astro.url.searchParams.get('unchanged') === '1';
 const saveHref = actions.saveEndodonticsDraft.toString();
+const reportSaveHref = actions.saveEndodonticsTreatmentReport.toString();
+let treatmentReport: Awaited<ReturnType<typeof getEndodonticsTreatmentReport>> = null;
+let treatmentReportUnavailable = false;
+if (visible) {
+	try {
+		const loaded = await getEndodonticsTreatmentReport(id, Astro.cookies);
+		if (loaded && (loaded.draft_id !== draft?.id || loaded.created_by !== draft?.author_id)) treatmentReportUnavailable = true;
+		else treatmentReport = loaded;
+	} catch (error) {
+		if ((error instanceof ApiError && error.status === 401) || !Astro.cookies.get('session')?.value) return Astro.redirect(loginRedirect);
+		treatmentReportUnavailable = true;
+	}
+}
+const reportSaved = treatmentReport !== null && !reportError
+	&& treatmentReport.version === Astro.url.searchParams.get('report_saved');
+const canEditTreatmentReport = !!canEdit && !treatmentReportUnavailable && treatmentReport?.status !== 'closed'
+	&& reportFailure?.outcome !== 'conflict' && reportFailure?.outcome !== 'uncertain';
 ---
 <Layout>
 	<main class="clinical-page" aria-labelledby="title">
@@ -96,6 +129,33 @@ const saveHref = actions.saveEndodonticsDraft.toString();
 				<p>{COPY.unsavedHint}</p>
 				<EndodonticsDiagnosticFields content={unsaved} editable={false} />
 			</section>}
+			<section aria-labelledby="treatment-report-title">
+				<h2 id="treatment-report-title">Informe de tratamiento</h2>
+				{reportSaved && <p role="status">{COPY.reportSaved}</p>}
+				{reportError && <p class="notice error" role="alert">{reportError}</p>}
+				{treatmentReportUnavailable ? <p class="notice" role="status">{COPY.reportUnavailable}</p>
+				: treatmentReport ? <>
+					<p>Versión guardada del informe: <strong>{treatmentReport.version}</strong>{treatmentReport.status === 'closed' ? ' · Cerrado' : ''}</p>
+					{canEditTreatmentReport ? <form id="endodontics-report-form" method="POST" action={reportSaveHref}>
+						<input type="hidden" name="draft_id" value={draft.id} />
+						<input type="hidden" name="assignment_id" value={assignmentId} />
+						<input type="hidden" name="expected_version" value={draft.version} />
+						<input type="hidden" name="expected_report_version" value={treatmentReport.version} />
+						<EndodonticsTreatmentReportFields content={treatmentReport.content} editable={true} />
+						<button id="endodontics-report-save" class="button" type="submit" disabled>Guardar informe de tratamiento</button>
+					</form> : <EndodonticsTreatmentReportFields content={treatmentReport.content} editable={false} />}
+				</> : canEditTreatmentReport ? <>
+					<p>Todavía no se guardó un informe de tratamiento para este diagnóstico.</p>
+					<form id="endodontics-report-form" method="POST" action={reportSaveHref}>
+						<input type="hidden" name="draft_id" value={draft.id} />
+						<input type="hidden" name="assignment_id" value={assignmentId} />
+						<input type="hidden" name="expected_version" value={draft.version} />
+						<input type="hidden" name="expected_report_version" value="absent" />
+						<EndodonticsTreatmentReportFields content={{}} editable={true} />
+						<button id="endodontics-report-save" class="button" type="submit" disabled>Guardar informe de tratamiento</button>
+					</form>
+				</> : <p>Todavía no se guardó un informe de tratamiento.</p>}
+			</section>
 		</>}
 	</main>
 	<script>

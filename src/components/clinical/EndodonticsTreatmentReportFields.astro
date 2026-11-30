@@ -1,0 +1,244 @@
+---
+import { createEndodonticsTreatmentReportFieldDescriptors, type TreatmentReportField } from '../../pods/endodontics-draft/treatment-report-fields';
+import { readTreatmentReportValue } from '../../pods/endodontics-draft/treatment-report-browser-form';
+
+interface Props {
+ content: Record<string, unknown>;
+ editable: boolean;
+}
+const { content, editable } = Astro.props;
+const fields = createEndodonticsTreatmentReportFieldDescriptors();
+const read = (path: string): unknown => readTreatmentReportValue(content, path);
+const present = (path: string): boolean => read(path) !== undefined;
+const display = (value: unknown): string => value === null || value === undefined ? '' : typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+const choices = (field: TreatmentReportField) => field.choices ?? (field.options ?? []).map((value) => ({ value, label: value }));
+const COLUMN_OPTION_LABELS: Record<string, string> = {
+ canal_entry: 'Entrada del conducto',
+ apex_mm: 'Milímetros desde el ápice',
+};
+const columnOptionLabel = (value: string): string => COLUMN_OPTION_LABELS[value] ?? value;
+const fieldId = (path: string) => `endodontics-${path.replaceAll('.', '-')}`;
+const controlAttrs = (path: string, value: unknown, nullable = false) => ({
+ 'data-report-path': path,
+ 'data-report-kind': 'text',
+ 'data-report-original': JSON.stringify(value === undefined ? { state: 'missing' } : value === null ? { state: 'null' } : { state: 'value', value: display(value) }),
+ 'data-report-nullable': nullable ? 'true' : undefined,
+});
+const repeated = (path: string) => {
+ const value = read(path);
+ return Array.isArray(value) ? value : [];
+};
+const accessField = fields.find((field) => field.path === 'access_procedures')!;
+const canalField = fields.find((field) => field.path === 'canal_measurements')!;
+const teethField = fields.find((field) => field.path === 'treated_teeth')!;
+const rowsFor = (field: TreatmentReportField) => repeated(field.path);
+const readonlyAccessEntries = accessField.rows?.flatMap((row) => accessField.columns?.flatMap((column) => {
+ const value = read(`access_procedures.${row.value}.${column.path}`);
+ return value === undefined ? [] : [{ label: row.label, value: `${column.label} · ${value === true ? 'Sí' : value === false ? 'No' : value === null ? 'Nulo' : display(value)}` }];
+}) ?? []) ?? [];
+const readonlyCanalRows = (field: TreatmentReportField) => rowsFor(field).map((item, index) => ({
+ label: `Conducto ${index + 1}`,
+ entries: field.columns?.flatMap((column) => {
+  const value = readTreatmentReportValue(item, column.path);
+  return value === undefined ? [] : [{ label: column.label, value: column.kind === 'enum' ? columnOptionLabel(String(value)) : display(value) }];
+ }) ?? [],
+}));
+---
+<script>
+ import { initializeTreatmentReportForm } from '../../pods/endodontics-draft/treatment-report-browser-form';
+ document.querySelectorAll<HTMLElement>('[data-treatment-report-fields][data-editable="true"]')
+  .forEach(initializeTreatmentReportForm);
+</script>
+<section class="treatment-report-fields" data-treatment-report-fields data-editable={editable ? 'true' : 'false'}>
+ {editable ? <><fieldset class="report-edit-controls" disabled data-report-edit-controls>
+  <section class="report-group">
+   <h3>Información general</h3>
+   <div class="report-grid">
+    {fields.filter((field) => field.group === 'general' || (field.kind === 'text' && !field.group)).map((field) => <div class="report-control">
+     <label for={fieldId(field.path)}>{field.label}</label>
+     {field.kind === 'integer' ? <div class="nullable-control">
+      <input id={fieldId(field.path)} type="number" min={field.min} max={field.max} step="1" name={field.path} value={display(read(field.path))} {...controlAttrs(field.path, read(field.path), field.nullable)} />
+      {field.nullable && <button type="button" class="clear-field" data-clear-path={field.path} aria-label={`Borrar ${field.label}`}>Borrar</button>}
+     </div> : <div class="nullable-control">
+      <textarea id={fieldId(field.path)} name={field.path} rows={field.path === 'diagnosis' || field.path === 'treatment_plan' ? 2 : 3} {...controlAttrs(field.path, read(field.path), field.nullable)}>{display(read(field.path))}</textarea>
+      {field.nullable && <button type="button" class="clear-field" data-clear-path={field.path} aria-label={`Borrar ${field.label}`}>Borrar</button>}
+     </div>}
+    </div>)}
+   </div>
+  </section>
+
+  <section class="report-group">
+   <h3>Dientes tratados</h3>
+   <div class="repeatable-rows" data-repeatable="treated_teeth" data-max={teethField.max} data-original-length={rowsFor(teethField).length}>
+    {rowsFor(teethField).map((item, index) => <div class="repeatable-row" data-repeat-row data-original-row data-index={index}>
+     <label for={`treated-teeth-${index}`}>Diente {index + 1}</label>
+     <input id={`treated-teeth-${index}`} type="text" name={`treated_teeth.${index}`} value={display(item)} data-report-path={`treated_teeth.${index}`} data-report-kind="text" data-report-original={JSON.stringify({ state: 'value', value: display(item) })} />
+     <button type="button" data-remove-row aria-label={`Quitar diente ${index + 1}`}>Quitar</button>
+    </div>)}
+    <button type="button" data-add-row>Agregar diente</button>
+    <p class="repeatable-hint" data-row-limit role="status" hidden>Se alcanzó el máximo permitido.</p>
+    <template data-row-template><div class="repeatable-row" data-repeat-row data-new-row>
+     <label>Diente nuevo</label><input type="text" data-report-kind="text" />
+     <button type="button" data-remove-row>Quitar</button>
+    </div></template>
+   </div>
+  </section>
+
+  <section class="report-group">
+   <h3>Procedimientos de acceso</h3>
+   <div class="table-scroll">
+    <table>
+     <caption>Instrumental utilizado en cada procedimiento</caption>
+     <thead><tr><th scope="col">Procedimiento</th>{accessField.columns?.map((column) => <th scope="col">{column.label}</th>)}</tr></thead>
+     <tbody>{accessField.rows?.map((row) => <tr>
+      <th scope="row">{row.label}</th>
+      {accessField.columns?.map((column) => {
+       const path = `access_procedures.${row.value}.${column.path}`;
+       const value = read(path);
+       return <td>
+        <label class="sr-only" for={fieldId(path)}>{row.label} · {column.label}</label>
+        <input id={fieldId(path)} type="text" name={path} value={display(value)}
+         {...controlAttrs(path, value, true)} />
+        <button type="button" data-clear-path={path} aria-label={`Borrar ${row.label} · ${column.label}`}>Borrar</button>
+       </td>;
+      })}
+     </tr>)}</tbody>
+    </table>
+   </div>
+  </section>
+
+  {fields.filter((field) => field.kind === 'checkboxes').map((field) => {
+   const selected = read(field.path);
+   const selectedValues = Array.isArray(selected)
+    ? selected.filter((value) => choices(field).some((choice) => choice.value === value))
+    : [];
+   return <fieldset class="report-checklist">
+    <legend>{field.label}</legend>
+    <div class="checklist-options">{choices(field).map((choice) => <label>
+     <input type="checkbox" name={field.path} value={choice.value}
+      checked={selectedValues.includes(choice.value)} data-report-path={field.path}
+      data-report-kind="checkboxes"
+      data-report-original={JSON.stringify({ state: selected === undefined ? 'missing' : selected === null ? 'null' : 'value', value: selectedValues })} />
+     {choice.label}
+    </label>)}</div>
+    {fields.filter((item) => item.group === field.group && item.path.endsWith('.other_text')).map((other) => <div class="report-control">
+     <label for={fieldId(other.path)}>{other.label}</label>
+     <div class="nullable-control">
+      <input id={fieldId(other.path)} type="text" name={other.path} value={display(read(other.path))}
+       {...controlAttrs(other.path, read(other.path), other.nullable)} />
+      {other.nullable && <button type="button" class="clear-field" data-clear-path={other.path}
+       aria-label={`Borrar ${other.label}`}>Borrar</button>}
+     </div>
+    </div>)}
+    {field.group === 'irrigants' && fields.filter((item) => item.group === 'irrigants'
+     && item.path.startsWith('technique_checklists.irrigants.percentages.')).map((percentage) => <div class="report-control percentage">
+      <label for={fieldId(percentage.path)}>{percentage.label}</label>
+      <div class="nullable-control">
+       <input id={fieldId(percentage.path)} type="text" name={percentage.path}
+        value={display(read(percentage.path))}
+        {...controlAttrs(percentage.path, read(percentage.path), percentage.nullable)} />
+       {percentage.nullable && <button type="button" class="clear-field" data-clear-path={percentage.path}
+        aria-label={`Borrar ${percentage.label}`}>Borrar</button>}
+      </div>
+     </div>)}
+   </fieldset>;
+  })}
+
+  <section class="report-group"><h3>Mediciones de conductos</h3>
+   <div class="repeatable-rows canal-rows" data-repeatable="canal_measurements" data-max={canalField.max} data-original-length={rowsFor(canalField).length}>
+    {rowsFor(canalField).map((item, index) => <div class="canal-row" data-repeat-row data-original-row data-index={index}>
+     <h4>Conducto {index + 1}</h4>
+     <div class="canal-grid">{canalField.columns?.map((column) => {
+      const path = `canal_measurements.${index}.${column.path}`;
+      const value = readTreatmentReportValue(item, column.path);
+      const original = value === undefined ? { state: 'missing' }
+       : value === null ? { state: 'null' }
+       : { state: 'value', value: column.kind === 'enum' && !(column.options ?? []).includes(String(value)) ? '' : display(value) };
+      return <div class="report-control">
+       <label for={fieldId(path)}>{column.label}</label>
+       {column.kind === 'enum' ? <>
+        <select id={fieldId(path)} name={path} data-report-path={path} data-report-kind="text"
+         data-path-part={column.path} data-report-original={JSON.stringify(original)}>
+         <option value="">Sin seleccionar</option>
+         {(column.options ?? []).map((option) => <option value={option} selected={value === option}>{columnOptionLabel(option)}</option>)}
+        </select>
+       </> : <input id={fieldId(path)} type="text" name={path} value={display(value)}
+        {...controlAttrs(path, value)} data-path-part={column.path} />}
+       <button type="button" data-clear-path={path}
+        aria-label={`Borrar ${column.label} del conducto ${index + 1}`}>Borrar</button>
+      </div>;
+     })}</div>
+     <button type="button" data-remove-row aria-label={`Quitar conducto ${index + 1}`}>Quitar conducto</button>
+    </div>)}
+    <button type="button" data-add-row>Agregar conducto</button>
+    <p class="repeatable-hint" data-row-limit role="status" hidden>Se alcanzó el máximo permitido.</p>
+    <template data-row-template>
+     <div class="canal-row" data-repeat-row data-new-row>
+      <h4>Conducto nuevo</h4>
+      <div class="canal-grid">{canalField.columns?.map((column) => <div class="report-control">
+       <label>{column.label}</label>
+       {column.kind === 'enum' ? <select data-report-kind="text" data-path-part={column.path}>
+        <option value="">Sin seleccionar</option>{(column.options ?? []).map((option) => <option value={option}>{columnOptionLabel(option)}</option>)}
+       </select> : <input type="text" data-report-kind="text" data-path-part={column.path} />}
+       <button type="button" data-clear-path="">Borrar</button>
+      </div>)}</div>
+      <button type="button" data-remove-row>Quitar conducto</button>
+     </div>
+    </template>
+   </div>
+  </section>
+ </fieldset></> : <div class="report-readonly">
+  {fields.filter((field) => present(field.path)).map((field) => <section class="readonly-group">
+   <h3>{field.label}</h3>
+   {field.kind === 'text' || field.kind === 'integer' || field.kind === 'enum'
+    ? <p>{field.kind === 'enum'
+      ? choices(field).find((choice) => choice.value === read(field.path))?.label ?? display(read(field.path))
+      : display(read(field.path))}</p>
+    : field.kind === 'checkboxes'
+     ? <p>{Array.isArray(read(field.path))
+       ? (read(field.path) as unknown[]).flatMap((value) => {
+        const choice = choices(field).find((item) => item.value === value);
+        return choice ? [choice.label] : [];
+       }).join(' · ')
+       : ''}</p>
+     : field.kind === 'repeatable-text'
+      ? <ul>{rowsFor(field).map((value) => <li>{display(value)}</li>)}</ul>
+      : field.path === 'access_procedures'
+       ? <dl>{readonlyAccessEntries.map((entry) => <div><dt>{entry.label}</dt><dd>{entry.value}</dd></div>)}</dl>
+       : <div class="readonly-table">{readonlyCanalRows(field).map((row) => <dl>
+        <dt>{row.label}</dt>
+        {row.entries.map((entry) => <div><dt>{entry.label}</dt><dd>{entry.value}</dd></div>)}
+       </dl>)}</div>}
+  </section>)}
+ </div>}
+</section>
+<style>
+ .treatment-report-fields { min-width: 0; color: inherit; }
+ .report-edit-controls { min-width: 0; margin: 0; padding: 0; border: 0; }
+ .report-group, .report-checklist, .readonly-group { margin: 1rem 0; padding: 1rem; border: 1px solid #cbd5e1; border-radius: .5rem; }
+ .report-group h3, .readonly-group h3 { margin: 0 0 .75rem; font-size: 1.1rem; }
+ .report-grid, .canal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .85rem; }
+ .report-control label, .repeatable-row label { display: block; font-weight: 600; margin-bottom: .3rem; }
+ input[type="text"], input[type="number"], textarea, select { box-sizing: border-box; max-width: 100%; width: 100%; padding: .55rem; font: inherit; }
+ .nullable-control { display: flex; align-items: start; gap: .5rem; }
+ .nullable-control > :first-child { flex: 1; min-width: 0; }
+ button { min-height: 2.5rem; padding: .4rem .7rem; font: inherit; cursor: pointer; }
+ button:disabled { cursor: not-allowed; opacity: .6; }
+ .table-scroll { overflow-x: auto; }
+ table { border-collapse: collapse; min-width: 38rem; width: 100%; }
+ th, td { border: 1px solid #cbd5e1; padding: .5rem; text-align: left; }
+ td { text-align: center; }
+ .checklist-options { display: flex; flex-wrap: wrap; gap: .55rem 1rem; }
+ .checklist-options label { display: inline-flex; align-items: center; gap: .35rem; }
+ .percentage { margin-top: .7rem; max-width: 28rem; }
+ .repeatable-row, .canal-row { border: 1px solid #cbd5e1; border-radius: .4rem; margin: .6rem 0; padding: .75rem; }
+ .repeatable-row { display: grid; grid-template-columns: minmax(6rem, auto) minmax(10rem, 1fr) auto; align-items: end; gap: .6rem; }
+ .canal-row h4 { margin: 0 0 .6rem; }
+ .canal-grid { margin-bottom: .7rem; }
+ .readonly-group p, .readonly-group dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+ .readonly-group dl, .readonly-table dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .5rem 1rem; margin: .4rem 0; }
+ .readonly-group dt, .readonly-table dt { font-weight: 700; }
+ .readonly-group ul { margin-bottom: 0; }
+ .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+ @media (max-width: 36rem) { .repeatable-row { grid-template-columns: 1fr auto; } .repeatable-row label { grid-column: 1 / -1; } }
+</style>
