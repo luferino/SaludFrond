@@ -156,6 +156,65 @@ test('replaces complete content with exact expected version without numeric conv
  assert.equal(unchanged.requests.length, 1);
 });
 
+const reportPath = 'https://backend.invalid/endodontics-drafts/8/treatment-report';
+const reportContent = { treated_teeth: ['16'], session_count: 0, observations: null };
+const report = (overrides = {}) => ({
+ draft_id: '8', content: reportContent, version: '1', status: 'draft', created_by: author,
+ created_at: timestamp, updated_at: timestamp, closed_by: null, closed_at: null,
+ teacher_habilitation_id: null, ...overrides,
+});
+const closedReport = (version = '3') => report({
+ status: 'closed', version, closed_by: author, closed_at: timestamp, teacher_habilitation_id: habilitation,
+});
+const backendError = (status, code, message) => ({ status, body: { error: { code, message } } });
+
+test('reads the report by diagnostic ID without turning unrelated 404s into absence', async () => {
+ const h = await harness([{ body: report() }, { body: closedReport() },
+  backendError(404, 'NOT_FOUND', 'endodontics treatment report was not found'),
+  backendError(404, 'NOT_FOUND', 'endodontics draft was not found')]);
+ assert.deepEqual(plain(await h.api.getEndodonticsTreatmentReport('8', h.cookies)), report());
+ assert.deepEqual(plain(await h.api.getEndodonticsTreatmentReport('8', h.cookies)), closedReport());
+ assert.equal(await h.api.getEndodonticsTreatmentReport('8', h.cookies), null);
+ await assert.rejects(h.api.getEndodonticsTreatmentReport('8', h.cookies), (e) => e.status === 404 && e.message === 'endodontics draft was not found');
+ assert.deepEqual(h.requests, Array.from({ length: 4 }, () => ({ url: reportPath, method: 'GET', body: undefined })));
+});
+
+test('creates once with the report content and no diagnostic idempotency key', async () => {
+ const h = await harness([{ status: 201, body: report() }, backendError(409, 'CONFLICT', 'treatment report already exists; reload before saving')]);
+ assert.deepEqual(plain(await h.api.createEndodonticsTreatmentReport('8', reportContent, h.cookies)), report());
+ await assert.rejects(h.api.createEndodonticsTreatmentReport('8', reportContent, h.cookies), (e) => e.status === 409 && e.code === 'CONFLICT');
+ assert.deepEqual(h.requests, Array.from({ length: 2 }, () => ({ url: reportPath, method: 'POST', body: { content: reportContent } })));
+ assert.deepEqual(h.headers.map((value) => value['Idempotency-Key']), [undefined, undefined]);
+});
+
+test('replaces report content by exact version and does not retry a stale edit', async () => {
+ const h = await harness([{ body: report({ version: '2', content: {} }) }, backendError(409, 'CONFLICT', 'treatment report changed or is closed; reload before saving')]);
+ assert.deepEqual(plain(await h.api.replaceEndodonticsTreatmentReport('8', '1', {}, h.cookies)), report({ version: '2', content: {} }));
+ await assert.rejects(h.api.replaceEndodonticsTreatmentReport('8', '1', {}, h.cookies), (e) => e.status === 409 && e.code === 'CONFLICT');
+ assert.deepEqual(h.requests, Array.from({ length: 2 }, () => ({ url: reportPath, method: 'PATCH', body: { expected_version: '1', content: {} } })));
+});
+
+test('closes with both exact versions and never retries a conflict', async () => {
+ const h = await harness([{ body: closedReport() }, backendError(409, 'CONFLICT', 'draft version changed; reload before saving')]);
+ assert.deepEqual(plain(await h.api.closeEndodonticsTreatmentReport('8', '2', '9007199254740993', h.cookies)), closedReport());
+ await assert.rejects(h.api.closeEndodonticsTreatmentReport('8', '2', '9007199254740993', h.cookies), (e) => e.status === 409 && e.code === 'CONFLICT');
+ assert.deepEqual(h.requests, Array.from({ length: 2 }, () => ({ url: `${reportPath}/close`, method: 'POST', body: { expected_version: '2', expected_draft_version: '9007199254740993' } })));
+});
+
+test('rejects invalid requests before transport and cannot confirm mismatched or malformed reports', async () => {
+ const h = await harness([{ body: report({ draft_id: '9' }) }, { body: report({ status: 'open' }) },
+  { body: report({ content: [] }) }, { body: closedReport('2') }, { body: report({ version: '2' }) }]);
+ await assert.rejects(h.api.getEndodonticsTreatmentReport('08', h.cookies), /invalid/i);
+ await assert.rejects(h.api.createEndodonticsTreatmentReport('8', [], h.cookies), /JSON object/);
+ await assert.rejects(h.api.replaceEndodonticsTreatmentReport('8', '01', {}, h.cookies), /invalid/i);
+ await assert.rejects(h.api.closeEndodonticsTreatmentReport('8', '2', '00', h.cookies), /invalid/i);
+ assert.equal(h.requests.length, 0);
+ for (let i = 0; i < 3; i += 1) await assert.rejects(h.api.getEndodonticsTreatmentReport('8', h.cookies), /response/i);
+ await assert.rejects(h.api.closeEndodonticsTreatmentReport('8', '2', '1', h.cookies), /could not be confirmed/);
+ await assert.rejects(h.api.closeEndodonticsTreatmentReport('8', '1', '1', h.cookies), /could not be confirmed/);
+ assert.equal(h.requests.length, 5);
+});
+
 const KEY = '6f1c2b8e-4d3a-4f5b-9c7d-8e9f0a1b2c3d';
 const createInput = { patient_id: patient, subject_id: subject, academic_group_id: group, content: {} };
 
