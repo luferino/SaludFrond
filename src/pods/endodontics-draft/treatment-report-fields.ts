@@ -29,7 +29,7 @@ const optionLabels: Record<string, string> = {
  oze: 'Óxido de zinc y eugenol', glass_ionomer: 'Ionómero de vidrio', resins: 'Resinas', silicone: 'Silicona', mta: 'MTA', canal_entry: 'Entrada del conducto', apex_mm: 'Milímetros desde el ápice',
 };
 const choices = (options: readonly string[]) => Object.freeze(options.map((value) => Object.freeze({ value, label: optionLabels[value] ?? value })));
-const textColumns = (items: readonly [string, string][]) => Object.freeze(items.map(([path, label]) => Object.freeze({ path, label })));
+const textColumns = (items: readonly (readonly [string, string])[]) => Object.freeze(items.map(([path, label]) => Object.freeze({ path, label })));
 const accessRows = [
  ['access_cavity_preparation', 'Preparación de la cavidad de acceso'],
  ['canal_entry_preparation', 'Preparación de la entrada al conducto'],
