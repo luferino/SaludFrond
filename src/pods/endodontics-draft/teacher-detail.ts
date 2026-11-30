@@ -1,17 +1,14 @@
 import type { AstroCookies } from 'astro';
-import { ApiError, apiFetch } from '../../shared/apiClient';
+import { ApiError } from '../../shared/apiClient';
 import { decodeJwt, isTokenValid } from '../../shared/jwt';
-import { getEndodonticsDraft, listEndodonticsContexts, type EndodonticsDraft } from './api';
+import { getEndodonticsDraft, getEndodonticsTreatmentReport, listEndodonticsContexts, type EndodonticsDraft, type EndodonticsTreatmentReport } from './api';
 
 const MAX_ID = 9223372036854775807n;
-// Same teacher role names as the page-level grant helper in teacher-clinical/api.ts.
+// Existing aliases remain read-only; only the backend's exact role is eligible to close.
 const TEACHER_ROLES = ['teacher', 'docente'];
-
-/** Closure signal from the paired report. Only an exact `draft` or `closed` answer counts; everything else is `unknown`. */
-export type EndodonticsTeacherClosure = 'draft' | 'closed' | 'unknown';
-/** Content is present only in `visible`, which requires every read-scope check to pass. */
+export type EndodonticsTeacherReport = { status: 'present'; report: EndodonticsTreatmentReport } | { status: 'missing' } | { status: 'unavailable' };
 export type EndodonticsTeacherDetail =
- | { status: 'visible'; draft: EndodonticsDraft; closure: EndodonticsTeacherClosure }
+ | { status: 'visible'; draft: EndodonticsDraft; report: EndodonticsTeacherReport }
  | { status: 'denied' | 'unavailable' | 'uncertain' };
 
 function teacherCanRead(cookies: AstroCookies): boolean {
@@ -22,71 +19,44 @@ function teacherCanRead(cookies: AstroCookies): boolean {
   && Array.isArray(actor.permissions) && actor.permissions.every((grant) => typeof grant === 'string')
   && actor.permissions.includes('endodontics-drafts:read');
 }
-
-function validId(value: string): boolean {
- return /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= MAX_ID;
-}
-
-function unauthorized(error: unknown): boolean {
- return error instanceof ApiError && error.status === 401;
-}
-
-/** A 403 is denied, other client errors are unavailable, and everything else (server, network, malformed) is uncertain. */
+function validId(value: string): boolean { return /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= MAX_ID; }
+function unauthorized(error: unknown): boolean { return error instanceof ApiError && error.status === 401; }
 function failureFor(error: unknown): 'denied' | 'unavailable' | 'uncertain' {
  if (error instanceof ApiError && error.status === 403) return 'denied';
  if (error instanceof ApiError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) return 'unavailable';
  return 'uncertain';
 }
 
-function record(value: unknown): value is Record<string, unknown> {
- return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/**
- * Closure state for an already visible draft. Unlike the student lock read, a 404 is not an open signal here:
- * absence is ambiguous for this view, so anything other than an exact `draft` or `closed` answer stays `unknown`.
- */
-async function readClosure(draftId: string, cookies: AstroCookies): Promise<EndodonticsTeacherClosure> {
+/** Read the complete report only after teacher, draft, and discovered origin checks have passed. */
+async function readReport(draft: EndodonticsDraft, cookies: AstroCookies): Promise<EndodonticsTeacherReport> {
  try {
-  const report = await apiFetch<unknown>(`/endodontics-drafts/${draftId}/treatment-report`, { cookies });
-  if (!record(report) || report.draft_id !== draftId) return 'unknown';
-  if (report.status === 'closed') return 'closed';
-  if (report.status === 'draft') return 'draft';
-  return 'unknown';
+  const report = await getEndodonticsTreatmentReport(draft.id, cookies);
+  if (report === null) return { status: 'missing' };
+  if (report.draft_id !== draft.id || report.created_by !== draft.author_id) return { status: 'unavailable' };
+  return { status: 'present', report };
  } catch (error) {
   if (unauthorized(error)) throw error;
-  return 'unknown';
+  return { status: 'unavailable' };
  }
 }
 
-/**
- * Read-only detail for a contextual teacher. The caller needs a valid teacher session with `endodontics-drafts:read`,
- * the draft must be returned by `GET /endodontics-drafts/:id`, and its origin subject and group must exactly match one
- * of the teacher's own discovered pairs. A 401 propagates so the page can redirect to login; every other non-visible
- * outcome exposes no draft content.
- */
+/** A teacher sees report data only after role/grant, draft read, and exact discovered origin checks pass. */
 export async function loadEndodonticsTeacherDetail(draftId: string, cookies: AstroCookies): Promise<EndodonticsTeacherDetail> {
  if (!teacherCanRead(cookies)) return { status: 'denied' };
  if (!validId(draftId)) return { status: 'unavailable' };
-
  let draft: EndodonticsDraft;
- try {
-  draft = await getEndodonticsDraft(draftId, cookies);
- } catch (error) {
+ try { draft = await getEndodonticsDraft(draftId, cookies); }
+ catch (error) {
   if (unauthorized(error)) throw error;
   return { status: failureFor(error) };
  }
-
  let discovery: Awaited<ReturnType<typeof listEndodonticsContexts>>;
- try {
-  discovery = await listEndodonticsContexts(cookies);
- } catch (error) {
+ try { discovery = await listEndodonticsContexts(cookies); }
+ catch (error) {
   if (unauthorized(error)) throw error;
   return { status: 'uncertain' };
  }
  if (discovery.status !== 'ok') return { status: 'denied' };
- const contextual = discovery.items.some((pair) => pair.subject_id === draft.origin_subject_id && pair.academic_group_id === draft.origin_group_id);
- if (!contextual) return { status: 'unavailable' };
-
- return { status: 'visible', draft, closure: await readClosure(draft.id, cookies) };
+ if (!discovery.items.some((pair) => pair.subject_id === draft.origin_subject_id && pair.academic_group_id === draft.origin_group_id)) return { status: 'unavailable' };
+ return { status: 'visible', draft, report: await readReport(draft, cookies) };
 }

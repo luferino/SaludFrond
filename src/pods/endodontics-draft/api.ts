@@ -23,6 +23,19 @@ export interface EndodonticsDraft {
  updated_at: string;
 }
 
+export interface EndodonticsTreatmentReport {
+ draft_id: string;
+ content: EndodonticsContent;
+ version: string;
+ status: 'draft' | 'closed';
+ created_by: string;
+ created_at: string;
+ updated_at: string;
+ closed_by: string | null;
+ closed_at: string | null;
+ teacher_habilitation_id: string | null;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_ID = 9223372036854775807n;
 const PAIR_KEYS = ['subject_id', 'academic_group_id'];
@@ -169,5 +182,62 @@ export async function replaceEndodonticsDraft(id: string, expectedVersion: strin
   method: 'PATCH', body: { expected_version: expectedVersion, content }, cookies,
  }), { id });
  if (BigInt(result.version) <= BigInt(expectedVersion)) throw new Error('Endodontics replacement could not be confirmed.');
+ return result;
+}
+
+function treatmentReportPath(id: string): string {
+ if (!validId(id)) throw new Error('Endodontics draft id is invalid.');
+ return `/endodontics-drafts/${id}/treatment-report`;
+}
+
+function checkedTreatmentReport(value: unknown, id: string): EndodonticsTreatmentReport {
+ if (!record(value) || value.draft_id !== id || !validId(value.version) || !validContent(value.content)
+  || !uuid(value.created_by) || !iso(value.created_at) || !iso(value.updated_at)
+  || !(value.status === 'draft'
+   ? value.closed_by === null && value.closed_at === null && value.teacher_habilitation_id === null
+   : value.status === 'closed' && uuid(value.closed_by) && iso(value.closed_at) && uuid(value.teacher_habilitation_id))) {
+  throw new Error('Endodontics treatment report response is invalid.');
+ }
+ return value as unknown as EndodonticsTreatmentReport;
+}
+
+export async function getEndodonticsTreatmentReport(id: string, cookies: AstroCookies): Promise<EndodonticsTreatmentReport | null> {
+ const path = treatmentReportPath(id);
+ try {
+  return checkedTreatmentReport(await apiFetch<unknown>(path, { cookies }), id);
+ } catch (error) {
+  if (error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND'
+   && error.message === 'endodontics treatment report was not found') return null;
+  throw error;
+ }
+}
+
+export async function createEndodonticsTreatmentReport(id: string, content: unknown, cookies: AstroCookies): Promise<EndodonticsTreatmentReport> {
+ const path = treatmentReportPath(id);
+ if (!validContent(content)) throw new Error('Endodontics content must be a JSON object.');
+ const result = checkedTreatmentReport(await apiFetch<unknown>(path, { method: 'POST', body: { content }, cookies }), id);
+ if (result.status !== 'draft' || result.version !== '1') throw new Error('Endodontics treatment report creation could not be confirmed.');
+ return result;
+}
+
+/** Full replacement; an ambiguous response is not retried. */
+export async function replaceEndodonticsTreatmentReport(id: string, expectedVersion: string, content: unknown, cookies: AstroCookies): Promise<EndodonticsTreatmentReport> {
+ const path = treatmentReportPath(id);
+ if (!validId(expectedVersion)) throw new Error('Endodontics treatment report version is invalid.');
+ if (!validContent(content)) throw new Error('Endodontics content must be a JSON object.');
+ const result = checkedTreatmentReport(await apiFetch<unknown>(path, {
+  method: 'PATCH', body: { expected_version: expectedVersion, content }, cookies,
+ }), id);
+ if (result.status !== 'draft' || BigInt(result.version) <= BigInt(expectedVersion)) throw new Error('Endodontics treatment report replacement could not be confirmed.');
+ return result;
+}
+
+export async function closeEndodonticsTreatmentReport(id: string, expectedVersion: string, expectedDraftVersion: string, cookies: AstroCookies): Promise<EndodonticsTreatmentReport> {
+ const path = treatmentReportPath(id);
+ if (!validId(expectedVersion) || !validId(expectedDraftVersion)) throw new Error('Endodontics treatment report or draft version is invalid.');
+ const result = checkedTreatmentReport(await apiFetch<unknown>(`${path}/close`, {
+  method: 'POST', body: { expected_version: expectedVersion, expected_draft_version: expectedDraftVersion }, cookies,
+ }), id);
+ if (result.status !== 'closed' || BigInt(result.version) <= BigInt(expectedVersion)) throw new Error('Endodontics treatment report closure could not be confirmed.');
  return result;
 }

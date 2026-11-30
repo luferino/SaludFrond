@@ -1,9 +1,12 @@
 ---
 export const prerender = false;
 import Layout from '../../../layouts/Layout.astro';
+import { actions } from 'astro:actions';
 import EndodonticsDiagnosticFields from '../../../components/clinical/EndodonticsDiagnosticFields.astro';
+import EndodonticsTreatmentReportFields from '../../../components/clinical/EndodonticsTreatmentReportFields.astro';
 import { ApiError } from '../../../shared/apiClient';
-import { isTokenValid } from '../../../shared/jwt';
+import { decodeJwt, isTokenValid } from '../../../shared/jwt';
+import { teacherGrant } from '../../../pods/teacher-clinical/api';
 import { loadEndodonticsTeacherDetail, type EndodonticsTeacherDetail } from '../../../pods/endodontics-draft/teacher-detail';
 
 // Spanish UI copy, following the neighbouring teacher pages. Non-visible states never name or hint at draft content.
@@ -12,10 +15,11 @@ const COPY = {
  unavailable: 'Este diagnóstico no está disponible en tus contextos docentes.',
  uncertain: 'No se pudo verificar este diagnóstico. Volvé a intentarlo más tarde.',
 };
-const CLOSURE = {
- draft: 'Informe de tratamiento: en borrador.',
- closed: 'Informe de tratamiento: cerrado. El diagnóstico es de solo lectura.',
- unknown: 'No se pudo confirmar el estado del informe de tratamiento.',
+const REPORT_COPY = {
+ missing: 'El alumno todavía no guardó el informe de tratamiento.',
+ unavailable: 'No se pudo verificar el informe de tratamiento. No se muestra su contenido ni se habilita el cierre.',
+ closed: 'Informe de tratamiento cerrado. El informe y el diagnóstico son de solo lectura.',
+ draft: 'Informe de tratamiento en borrador.',
 };
 const loginRedirect = `/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`;
 // Clinical content is per-user and must not be cached by shared caches or the browser.
@@ -23,17 +27,28 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 const sessionToken = Astro.cookies.get('session')?.value;
 if (!sessionToken || !isTokenValid(sessionToken)) return Astro.redirect(loginRedirect);
 
+const closeResult = Astro.getActionResult(actions.closeEndodonticsTreatmentReport);
+const closeData = closeResult?.data;
+const closeError = closeResult?.error || (closeData?.success === false ? closeData.error : '');
+if (closeData?.success === false && closeData.outcome === 'session') return Astro.redirect(loginRedirect);
+if (closeData?.success && typeof closeData.id === 'string' && /^[1-9]\d{0,18}$/.test(closeData.id)) {
+ return Astro.redirect(`/teacher-clinical/endodontics/${encodeURIComponent(closeData.id)}`);
+}
 let snapshot: EndodonticsTeacherDetail;
 try {
  snapshot = await loadEndodonticsTeacherDetail(Astro.params.id ?? '', Astro.cookies);
 } catch (failure) {
- // The API client clears the session on 401; the teacher goes to login instead of a misleading message.
  if (failure instanceof ApiError && failure.status === 401) return Astro.redirect(loginRedirect);
  snapshot = { status: 'uncertain' };
 }
 const draft = snapshot.status === 'visible' ? snapshot.draft : undefined;
+const reportState = snapshot.status === 'visible' ? snapshot.report : undefined;
+const report = reportState?.status === 'present' ? reportState.report : undefined;
 const notice = snapshot.status === 'visible' ? '' : COPY[snapshot.status];
-const closure = snapshot.status === 'visible' ? CLOSURE[snapshot.closure] : '';
+const role = decodeJwt(sessionToken ?? '')?.role;
+const canClose = !closeResult && role === 'teacher' && teacherGrant(Astro.cookies, 'endodontics-treatment-reports:close')
+ && !!draft && !!report && report.status === 'draft';
+const closeHref = actions.closeEndodonticsTreatmentReport.toString();
 const dateLabel = (value: string) => new Date(value).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' });
 ---
 <Layout>
@@ -48,10 +63,25 @@ const dateLabel = (value: string) => new Date(value).toLocaleString('es', { date
 				<p>Versión: <strong>{draft.version}</strong></p>
 				<p>Creado: <time datetime={draft.created_at}>{dateLabel(draft.created_at)}</time> · Actualizado: <time datetime={draft.updated_at}>{dateLabel(draft.updated_at)}</time></p>
 			</header>
-			<p class="notice" role="status">{closure}</p>
 			<section aria-labelledby="diagnosis-title">
-				<h2 id="diagnosis-title">Diagnóstico</h2>
+				<h2 id="diagnosis-title">Diagnóstico · solo lectura</h2>
 				<EndodonticsDiagnosticFields content={draft.content} editable={false} />
+			</section>
+			<section aria-labelledby="report-title">
+				<h2 id="report-title">Informe de tratamiento</h2>
+				{reportState?.status === 'missing' ? <p role="status">{REPORT_COPY.missing}</p>
+					: reportState?.status !== 'present' ? <p role="status">{REPORT_COPY.unavailable}</p> : <>
+						<p role="status">{report!.status === 'closed' ? REPORT_COPY.closed : REPORT_COPY.draft}</p>
+						<EndodonticsTreatmentReportFields content={report!.content} editable={false} />
+						{closeError && <p role="alert">No se pudo confirmar el cierre. Actualizá la página para consultar el estado; no repetimos el envío automáticamente.</p>}
+						{canClose && <form method="POST" action={closeHref}>
+							<input type="hidden" name="id" value={draft.id} />
+							<input type="hidden" name="expected_version" value={report!.version} />
+							<input type="hidden" name="expected_draft_version" value={draft.version} />
+							<label><input type="checkbox" name="irreversible_confirmed" value="on" required /> Confirmo que revisé el informe. El cierre es irreversible, bloquea el informe y el diagnóstico; no se puede reabrir ni firmar.</label>
+							<button type="submit">Cerrar informe de tratamiento</button>
+						</form>}
+					</>}
 			</section>
 		</>}
 	</main>

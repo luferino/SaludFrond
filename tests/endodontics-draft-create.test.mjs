@@ -29,13 +29,18 @@ async function harness({ initialCookies = {}, pages = [], discovery = { status: 
  // `transport` scripts the apiFetch outcome of the keyed POST: a draft, an ApiError (status, error), or a networkError.
  const sandbox = vm.createContext({ BigInt, Set, Date, URLSearchParams, atob, crypto: globalThis.crypto });
  const cache = new Map();
- async function compile(file) {
-  if (cache.has(file)) return cache.get(file);
-  const source = await readFile(file.startsWith('file:') ? fileURLToPath(file) : file, 'utf8');
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const mod = new vm.SourceTextModule(code, { context: sandbox, identifier: file, initializeImportMeta: (meta) => { meta.env = { PROD: false, PUBLIC_API_URL: 'https://backend.invalid' }; } });
-  cache.set(file, mod);
-  await mod.link(async (specifier, parent) => {
+ function compile(file) {
+  if (!cache.has(file)) {
+   const pending = readFile(file.startsWith('file:') ? fileURLToPath(file) : file, 'utf8').then((source) => {
+    const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+    return new vm.SourceTextModule(code, { context: sandbox, identifier: file, initializeImportMeta: (meta) => { meta.env = { PROD: false, PUBLIC_API_URL: 'https://backend.invalid' }; } });
+   });
+   cache.set(file, pending);
+  }
+  return cache.get(file);
+ }
+ // Link the graph once, so sibling imports cannot race separate link operations for the same dependency.
+ async function link(specifier, parent) {
    if (specifier === 'astro') return new vm.SyntheticModule([], function () {}, { context: sandbox });
    if (specifier.endsWith('/shared/apiClient')) return new vm.SyntheticModule(['ApiError', 'apiFetch'], function () {
     this.setExport('ApiError', ApiErrorStub);
@@ -61,10 +66,9 @@ async function harness({ initialCookies = {}, pages = [], discovery = { status: 
    }, { context: sandbox });
    const path = new URL(specifier.endsWith('.ts') ? specifier : `${specifier}.ts`, parent.identifier).href;
    return compile(path);
-  });
-  return mod;
  }
  const module = await compile(new URL('src/pods/endodontics-draft/actions/create.ts', root).href);
+ await module.link(link);
  await module.evaluate();
  const cookies = {
   get: (name) => (name === 'session' ? (token ? { value: token } : undefined) : jar.has(name) ? { value: jar.get(name) } : undefined),
