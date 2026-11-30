@@ -34,11 +34,12 @@ const DRAFT_ID = '8';
 const MARKER = 'PRIVATE-DIAGNOSIS-MARKER';
 const OBSERVATION = 'OBSERVACION-DOCENTE-NO-MOSTRAR';
 const content = { tooth_or_region: 'Pieza 36', pain: { location: MARKER, intensity: 4 }, teacher_observations: OBSERVATION };
+const reportContent = { diagnosis: 'Informe de tratamiento reservado', treatment_plan: 'Irrigación y obturación' };
+const reportFixture = (overrides = {}) => ({ draft_id: DRAFT_ID, content: reportContent, version: '2', status: 'draft', created_by: ids.student, created_at: iso, updated_at: later, closed_by: null, closed_at: null, teacher_habilitation_id: null, ...overrides });
 const LOGIN_PREFIX = '/auth/login?returnTo=';
 const DENIED = 'No tenés permiso para consultar este diagnóstico de Endodoncia como docente.';
 const UNAVAILABLE = 'no está disponible en tus contextos docentes';
 const UNCERTAIN = 'No se pudo verificar este diagnóstico';
-const UNKNOWN_CLOSURE = 'No se pudo confirmar el estado del informe de tratamiento';
 const LIST_HEADING = 'Borradores de Endodoncia de tus contextos docentes';
 const CAP_NOTE = 'máximo de 50 entre los visibles para tu cuenta';
 const EMPTY_LIST = 'No hay borradores de Endodoncia en esta lista reciente.';
@@ -59,7 +60,7 @@ const draftFixture = (overrides = {}) => ({
 function newState(overrides = {}) {
  return {
   draft: draftFixture(), drafts: [draftFixture()], contexts: [{ subject_id: ids.subject, academic_group_id: ids.group }],
-  draftStatus: 0, contextStatus: 0, listStatus: 0, report: { draft_id: DRAFT_ID, status: 'draft' }, reportStatus: 0,
+  draftStatus: 0, contextStatus: 0, listStatus: 0, report: reportFixture(), reportStatus: 0,
   calls: [], ...overrides,
  };
 }
@@ -73,7 +74,10 @@ function backend(state) {
   if (method === 'GET' && pathname === '/endodontics-subjects/mine') return state.contextStatus ? failure(state.contextStatus) : json({ items: state.contexts });
   if (method === 'GET' && pathname === '/endodontics-drafts') return state.listStatus ? failure(state.listStatus) : json({ items: state.drafts });
   if (method === 'GET' && pathname === `/endodontics-drafts/${DRAFT_ID}`) return state.draftStatus ? failure(state.draftStatus) : json(state.draft);
-  if (method === 'GET' && pathname === `/endodontics-drafts/${DRAFT_ID}/treatment-report`) return state.reportStatus ? failure(state.reportStatus) : json(state.report);
+  if (method === 'GET' && pathname === `/endodontics-drafts/${DRAFT_ID}/treatment-report`) {
+   if (state.reportStatus === 404) return json({ error: { code: 'NOT_FOUND', message: 'endodontics treatment report was not found' } }, 404);
+   return state.reportStatus ? failure(state.reportStatus) : json(state.report);
+  }
   throw new Error(`Unexpected ${method} ${pathname}`);
  };
 }
@@ -159,17 +163,21 @@ async function renderFields(w, props) {
 }
 
 /** Render the real detail page; a redirect is returned as its location, every other response as HTML. */
-async function renderDetail(w, { token = teacherToken(), url = `/teacher-clinical/endodontics/${DRAFT_ID}` } = {}) {
+async function renderDetail(w, { token = teacherToken(), url = `/teacher-clinical/endodontics/${DRAFT_ID}`, actionResult } = {}) {
  const pageUrl = new URL(url, 'https://fixture.invalid');
  const Astro = {
   params: { id: DRAFT_ID }, url: pageUrl,
   cookies: { get: (name) => (name === 'session' && token ? { value: token } : undefined), set() {}, delete() {} },
-  request: new Request(pageUrl), response: { headers: new Headers() }, redirect: (location) => `REDIRECT:${location}`,
+  request: new Request(pageUrl), response: { headers: new Headers() }, redirect: (location) => `REDIRECT:${location}`, getActionResult: () => actionResult,
  };
  const page = await compileAstro(detailPagePath, {
-  ...runtime, Layout: null, ApiError: w.ApiError, isTokenValid: w.isTokenValid,
+  ...runtime, Layout: null, ApiError: w.ApiError, isTokenValid: w.isTokenValid, decodeJwt: w.decodeJwt,
+  actions: { closeEndodonticsTreatmentReport: { toString: () => '/_actions/closeEndodonticsTreatmentReport' } },
+  teacherGrant: (cookies, grant) => { const actor = w.decodeJwt(cookies.get('session')?.value ?? ''); return ['teacher', 'docente'].includes(String(actor?.role).toLowerCase()) && actor?.permissions?.includes(grant); },
+  actionHrefWithContext: (action, params) => `${action}?${new URLSearchParams(params)}`,
   EndodonticsDiagnosticFields: (_astro, props) => renderFields(w, props),
-  loadEndodonticsTeacherDetail: (...args) => w.loadTeacherDetail(...args),
+  EndodonticsTreatmentReportFields: (_astro, props) => { assert.equal(props.editable, false, 'teacher report renderer is read-only'); return `<div class="report-fixture">${esc(props.content.diagnosis ?? '')} ${esc(props.content.treatment_plan ?? '')}</div>`; },
+  loadEndodonticsTeacherDetail: (...args) => { w.state.detailLoads = (w.state.detailLoads ?? 0) + 1; return w.loadTeacherDetail(...args); },
  });
  const output = await html(page({ createAstro: () => Astro }, {}, {}));
  const cacheControl = Astro.response.headers.get('Cache-Control');
@@ -229,6 +237,8 @@ test('a visible draft renders read-only with version, dates and no form, save or
  assert.match(page.html, /<strong[^>]*>3<\/strong>/, 'shows the draft version');
  assert.ok(page.html.includes(`datetime="${iso}"`) && page.html.includes(`datetime="${later}"`), 'shows the created and updated dates');
  assert.ok(page.html.includes(MARKER), 'shows the stored diagnostic value through the fields component');
+ assert.ok(page.html.includes(reportContent.diagnosis), 'shows the complete stored treatment report');
+ assert.ok(page.html.includes(reportContent.treatment_plan), 'shows report fields read-only');
  assert.match(page.html, /<fieldset class="diagnostic[^"]*"[^>]*\sdisabled/, 'the field group is disabled');
  assert.equal(/<form\b/i.test(page.html), false, 'no form element');
  assert.equal(/<button\b/i.test(page.html), false, 'no button');
@@ -238,23 +248,80 @@ test('a visible draft renders read-only with version, dates and no form, save or
 });
 
 test('the closure state comes only from an exact report read; absent, failed or malformed reports never imply open', async () => {
- const closed = await renderDetail(await world(newState({ report: { draft_id: DRAFT_ID, status: 'closed' } })));
- assert.match(closed.html, /Informe de tratamiento: cerrado/);
+ const closed = await renderDetail(await world(newState({ report: reportFixture({ status: 'closed', closed_by: ids.teacher, closed_at: later, teacher_habilitation_id: ids.habilitation }) })));
+ assert.match(closed.html, /Informe de tratamiento cerrado/);
  assert.ok(closed.html.includes(MARKER), 'a closed visible draft stays visible, read-only');
- const draft = await renderDetail(await world(newState({ report: { draft_id: DRAFT_ID, status: 'draft' } })));
- assert.match(draft.html, /Informe de tratamiento: en borrador/);
+ const draft = await renderDetail(await world(newState({ report: reportFixture() })));
+ assert.match(draft.html, /Informe de tratamiento en borrador/);
+ const missing = await renderDetail(await world(newState({ reportStatus: 404 })));
+ assert.match(missing.html, /El alumno todavía no guardó el informe de tratamiento/);
+ assert.equal(missing.html.includes(reportContent.diagnosis), false);
  for (const state of [
-  newState({ reportStatus: 404 }),
   newState({ reportStatus: 500 }),
   newState({ report: { draft_id: '9', status: 'draft' } }),
   newState({ report: { draft_id: DRAFT_ID, status: 'open' } }),
  ]) {
   const page = await renderDetail(await world(state));
-  assert.ok(page.html.includes(UNKNOWN_CLOSURE), 'closure is reported as unknown');
-  assert.equal(/en borrador|cerrado|abierto/.test(page.html.split('Informe de tratamiento')[1] ?? ''), false, 'no open or closed claim');
+  assert.match(page.html, /No se pudo verificar el informe de tratamiento/, 'failed or malformed report is unavailable');
+  assert.equal(page.html.includes(reportContent.diagnosis), false, 'malformed report content is hidden');
   assert.ok(page.html.includes(MARKER), 'the visible draft is still shown read-only');
   assert.equal(/<form\b/i.test(page.html), false);
  }
+});
+
+test('a report from another creator is unavailable and its content is not disclosed', async () => {
+ const page = await renderDetail(await world(newState({ report: reportFixture({ created_by: ids.teacher }) })));
+ assert.match(page.html, /No se pudo verificar el informe de tratamiento/);
+ assert.equal(page.html.includes(reportContent.diagnosis), false);
+ assert.equal(/<form\b/i.test(page.html), false);
+});
+
+test('close form posts only the validated draft ID, exact versions, and confirmation to the plain action URL', async () => {
+ const token = teacherToken({ permissions: ['endodontics-drafts:read', 'endodontics-treatment-reports:close'] });
+ const page = await renderDetail(await world(newState()), { token });
+ const form = page.html.match(/<form method="POST" action="([^"]+)"[^>]*>([\s\S]*?)<\/form>/);
+ assert.ok(form, 'authorized report renders a close form');
+ assert.equal(form[1], '/_actions/closeEndodonticsTreatmentReport');
+ const names = [...form[2].matchAll(/name="([^"]+)"/g)].map((match) => match[1]).sort();
+ assert.deepEqual(names, ['expected_draft_version', 'expected_version', 'id', 'irreversible_confirmed']);
+ assert.match(form[2], /name="id" value="8"/);
+ assert.match(form[2], /name="expected_version" value="2"/);
+ assert.match(form[2], /name="expected_draft_version" value="3"/);
+});
+
+test('a failed close keeps the report read-only and does not expose action error details', async () => {
+ const token = teacherToken({ permissions: ['endodontics-drafts:read', 'endodontics-treatment-reports:close'] });
+ const page = await renderDetail(await world(newState()), { token, actionResult: { data: { success: false, outcome: 'uncertain', error: 'private backend payload' } } });
+ assert.match(page.html, /No se pudo confirmar el cierre/);
+ assert.equal(page.html.includes('private backend payload'), false);
+ assert.equal(page.html.includes('Cerrar informe de tratamiento'), false);
+ assert.ok(page.html.includes(reportContent.diagnosis), 'authorized report remains read-only visible');
+});
+
+test('confirmed close redirects to its exact local ID before another detail read', async () => {
+ const w = await world(newState());
+ const page = await renderDetail(w, { actionResult: { data: { success: true, id: DRAFT_ID } } });
+ assert.equal(page.redirect, `/teacher-clinical/endodontics/${DRAFT_ID}`);
+ assert.equal(w.state.detailLoads ?? 0, 0);
+ assert.equal(w.state.calls.length, 0);
+});
+
+test('only an exact teacher with close grant and an open report gets a confirmed close form', async () => {
+ const token = teacherToken({ permissions: ['endodontics-drafts:read', 'endodontics-treatment-reports:close'] });
+ const open = await renderDetail(await world(newState()), { token });
+ assert.match(open.html, /Cerrar informe de tratamiento/);
+ assert.match(open.html, /name="irreversible_confirmed"[^>]*required/);
+ assert.match(open.html, /bloquea el informe y el diagnóstico/);
+ for (const restricted of [
+  teacherToken({ role: 'docente', permissions: ['endodontics-drafts:read', 'endodontics-treatment-reports:close'] }),
+  teacherToken({ role: 'admin', permissions: ['endodontics-drafts:read', 'endodontics-treatment-reports:close'] }),
+  teacherToken({ permissions: ['endodontics-drafts:read'] }),
+ ]) {
+  const page = await renderDetail(await world(newState()), { token: restricted });
+  assert.equal(page.html.includes('Cerrar informe de tratamiento'), false);
+ }
+ const closed = await renderDetail(await world(newState({ report: reportFixture({ status: 'closed', closed_by: ids.teacher, closed_at: later, teacher_habilitation_id: ids.habilitation }) })), { token });
+ assert.equal(closed.html.includes('Cerrar informe de tratamiento'), false);
 });
 
 test('denied, unavailable and uncertain reads expose no draft content and no form', async () => {
@@ -278,6 +345,7 @@ test('denied, unavailable and uncertain reads expose no draft content and no for
   assert.ok(page.html.includes(copy), `${name}: safe Spanish copy`);
   assert.equal(page.html.includes(MARKER), false, `${name}: no diagnostic content`);
   assert.equal(page.html.includes(OBSERVATION), false, `${name}: no observations`);
+  assert.equal(state.calls.some((call) => call.includes('/treatment-report')), false, `${name}: report is not requested before visibility checks`);
   assert.equal(/<form\b/i.test(page.html), false, `${name}: no form`);
   assert.equal(/<fieldset class="diagnostic/.test(page.html), false, `${name}: no field group`);
  }

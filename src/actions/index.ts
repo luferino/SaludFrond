@@ -37,6 +37,7 @@ import { handleApproveHygieneProcedure } from '../pods/hygiene-preventive-draft/
 import { handleCreateEndodonticsDraft } from '../pods/endodontics-draft/actions/create';
 import { handleSaveEndodonticsNativeForm } from '../pods/endodontics-draft/actions/save';
 import { handleSaveEndodonticsTreatmentReport } from '../pods/endodontics-draft/actions/save-treatment-report';
+import { handleCloseEndodonticsTreatmentReport } from '../pods/endodontics-draft/actions/close-treatment-report';
 
 const UUID_INPUT = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 const ID_INPUT = z.string().regex(/^[1-9]\d{0,18}$/);
@@ -312,6 +313,14 @@ export const server = {
 	saveEndodonticsTreatmentReport: defineAction({
 		accept: 'form',
 		handler: handleSaveEndodonticsTreatmentReport,
+	}),
+	closeEndodonticsTreatmentReport: defineAction({
+		accept: 'form',
+		input: z.object({
+			id: ID_INPUT, expected_version: ID_INPUT, expected_draft_version: ID_INPUT,
+			irreversible_confirmed: z.literal('on'),
+		}).strict(),
+		handler: handleCloseEndodonticsTreatmentReport,
 	}),
 	enableHygieneSubject: defineAction({
 		accept: 'form',
