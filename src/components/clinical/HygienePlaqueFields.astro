@@ -88,22 +88,28 @@ const olearyResult = oleary ? (oleary.percentage === null || oleary.percentage =
 <style>
 	.plaque { min-inline-size: 0; max-inline-size: 100%; }
 	.hint { color: var(--muted); font-size: 0.85rem; }
-	.index { min-inline-size: 0; margin: 0.75rem 0; }
-	.index h3 { margin: 0.5rem 0 0.25rem; }
-	.index h4 { margin: 0.6rem 0 0.25rem; font-size: 0.85rem; color: var(--muted); }
-	.table-wrap { min-inline-size: 0; max-inline-size: 100%; overflow-x: auto; }
+	.index { min-inline-size: 0; margin-block: 1rem; padding: clamp(0.65rem, 2vw, 1.15rem); border: 1px solid var(--line); border-inline-start: 4px solid var(--sage); border-radius: 0 10px 10px 0; background: var(--paper); }
+	.index h3 { margin: 0 0 0.65rem; font: 1.35rem/1.25 var(--serif); }
+	.index h4 { margin: 0 0 0.65rem; padding-block-end: 0.4rem; border-block-end: 1px solid var(--line); font-size: 0.9rem; }
+	.chart-row { margin-block-start: 1rem; }
+	.table-wrap { min-inline-size: 0; max-inline-size: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
 	/* Keep tooth numbers and site headings readable; overflow belongs to the region, not the page. */
-	table { border-collapse: collapse; inline-size: max-content; }
-	th, td { padding: 0.25rem 0.5rem; text-align: start; vertical-align: middle; white-space: nowrap; }
-	.table-wrap:focus-visible { outline: 2px solid var(--rust); outline-offset: 2px; }
+	table { border-collapse: collapse; inline-size: max-content; min-inline-size: 100%; }
+	th, td { padding: 0.45rem 0.6rem; text-align: start; vertical-align: middle; white-space: nowrap; }
+	thead th { background: var(--sage-soft); }
+	tbody tr + tr { border-block-start: 1px solid var(--line); }
+	tbody th { font-variant-numeric: tabular-nums; }
+	.table-wrap:focus-visible, :is(select, input):focus-visible { outline: 2px solid var(--rust-deep); outline-offset: 2px; }
 	.table-hint { display: none; color: var(--muted); font-size: 0.85rem; }
-	@media (max-width: 600px) { .table-hint { display: block; } }
-	select { inline-size: auto; }
-	.teeth { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 0.5rem; min-inline-size: 0; }
-	.tooth { min-inline-size: 0; margin: 0; padding: 0.4rem 0.6rem; border: 1px solid var(--field-line); border-radius: 8px; }
+	@media (max-width: 840px) { .table-hint { display: block; } }
+	select { inline-size: auto; min-block-size: 2.25rem; padding: 0.25rem 0.4rem; border: 1px solid var(--field-line); border-radius: 4px; background: var(--field); color: var(--ink); font: inherit; }
+	.teeth { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr)); gap: 0.65rem; min-inline-size: 0; }
+	.tooth { min-inline-size: 0; margin: 0; padding: 0.5rem 0.6rem; border: 1px solid var(--field-line); border-radius: 6px; background: var(--field); }
 	.tooth legend { padding: 0 0.25rem; font-weight: 600; }
-	.evaluated, .surfaces label { display: inline-flex; gap: 0.3rem; align-items: center; }
-	.surfaces { display: flex; flex-wrap: wrap; gap: 0.4rem 0.6rem; margin-top: 0.3rem; }
-	.result { font-weight: 600; overflow-wrap: anywhere; }
+	.tooth:has(.evaluated input:checked) { background: var(--sage-soft); border-color: var(--sage); }
+	.evaluated, .surfaces label { display: inline-flex; gap: 0.3rem; align-items: center; min-block-size: 1.75rem; }
+	input[type='checkbox'] { accent-color: var(--rust-deep); }
+	.surfaces { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.25rem; margin-top: 0.35rem; padding-block-start: 0.35rem; border-block-start: 1px solid var(--line); }
+	.result { padding: 0.65rem 0.85rem; border-radius: 5px; background: var(--sage-soft); font-weight: 600; overflow-wrap: anywhere; }
 	.sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>
