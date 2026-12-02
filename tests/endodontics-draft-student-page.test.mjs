@@ -250,6 +250,7 @@ async function renderPage(w, { url = EDIT_URL, token = sessionToken(), actionRes
   loadEndodonticsStudentSnapshot: w.snapshot, isTokenValid: w.isTokenValid,
   listEndodonticsTreatmentAttendance: (...args) => w.importModule('src/pods/endodontics-draft/api.ts').then((api) => api.listEndodonticsTreatmentAttendance(...args)),
   getEndodonticsTreatmentDischarge: (...args) => w.importModule('src/pods/endodontics-draft/api.ts').then((api) => api.getEndodonticsTreatmentDischarge(...args)),
+  formatDateOnlyLong: (await w.importModule('src/shared/dateOnly.ts')).formatDateOnlyLong,
  });
  const output = await html(page({ createAstro: () => Astro }, {}, {}));
  if (output.startsWith('REDIRECT:')) return { redirect: output.slice('REDIRECT:'.length), html: '', cacheControl: Astro.response.headers.get('Cache-Control') };
