@@ -4,6 +4,7 @@ import { actions, isInputError } from 'astro:actions';
 import Layout from '../../layouts/Layout.astro';
 import EndodonticsDiagnosticFields from '../../components/clinical/EndodonticsDiagnosticFields.astro';
 import EndodonticsTreatmentReportFields from '../../components/clinical/EndodonticsTreatmentReportFields.astro';
+import { actionHrefWithContext } from '../../pods/kinesiology-evaluation/api';
 import { ApiError, getEndodonticsTreatmentDischarge, getEndodonticsTreatmentReport, listEndodonticsTreatmentAttendance } from '../../pods/endodontics-draft/api';
 import { loadEndodonticsStudentSnapshot } from '../../pods/endodontics-draft/student-detail';
 import { isTokenValid } from '../../shared/jwt';
@@ -104,9 +105,11 @@ const editHint = visible?.lock === 'closed' ? COPY.closed : COPY.readOnly;
 const unsaved = visible && saveFailure?.submitted ? saveFailure.submitted : undefined;
 const saved = Astro.url.searchParams.get('saved') === '1';
 const unchanged = Astro.url.searchParams.get('unchanged') === '1';
-const saveHref = actions.saveEndodonticsDraft.toString();
-const reportSaveHref = actions.saveEndodonticsTreatmentReport.toString();
-const visitSaveHref = actions.createEndodonticsAttendance.toString();
+// A query-only action URL replaces the page query on submit; carry assignment_id so the POST render and its redirect keep the context.
+const actionContext: Record<string, string> = ID_PATTERN.test(assignmentId) ? { assignment_id: assignmentId } : {};
+const saveHref = actionHrefWithContext(actions.saveEndodonticsDraft.toString(), actionContext, Astro.url.href);
+const reportSaveHref = actionHrefWithContext(actions.saveEndodonticsTreatmentReport.toString(), actionContext, Astro.url.href);
+const visitSaveHref = actionHrefWithContext(actions.createEndodonticsAttendance.toString(), actionContext, Astro.url.href);
 let treatmentReport: Awaited<ReturnType<typeof getEndodonticsTreatmentReport>> = null;
 let treatmentReportUnavailable = false;
 if (visible) {

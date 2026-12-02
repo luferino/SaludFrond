@@ -226,7 +226,8 @@ async function renderReportComponent(w, props) {
 /** Render the real page; a redirect is returned as its location, every other response as its HTML. */
 async function renderPage(w, { url = EDIT_URL, token = sessionToken(), actionResults = {} } = {}) {
  const pageUrl = new URL(url, 'https://fixture.invalid');
- const stub = (name) => Object.assign(() => undefined, { toString: () => `/_actions/${name}` });
+ // Astro's form action string is a query-only URL (`?_action=<name>`), which a browser resolves by replacing the page query.
+ const stub = (name) => Object.assign(() => undefined, { toString: () => `?_action=${name}` });
  const actions = {
   saveEndodonticsDraft: stub('saveEndodonticsDraft'), saveEndodonticsTreatmentReport: stub('saveEndodonticsTreatmentReport'),
   createEndodonticsAttendance: stub('createEndodonticsAttendance'),
@@ -242,6 +243,7 @@ async function renderPage(w, { url = EDIT_URL, token = sessionToken(), actionRes
  };
  const page = await compileAstro(pagePath, {
   ...runtime, actions, isInputError: () => false, ApiError: (await w.importModule('src/shared/apiClient.ts')).ApiError, Layout: null,
+  actionHrefWithContext: (await w.importModule('src/pods/kinesiology-evaluation/api.ts')).actionHrefWithContext,
   EndodonticsDiagnosticFields: (_astro, props) => renderFields(w, props),
   EndodonticsTreatmentReportFields: (_astro, props) => renderReportComponent(w, props),
   getEndodonticsTreatmentReport: (draftId) => w.importModule('src/pods/endodontics-draft/api.ts').then(({ getEndodonticsTreatmentReport }) => getEndodonticsTreatmentReport(draftId, cookies(token))),
@@ -623,12 +625,32 @@ test('S1 the add-visit form is shown only to an editable student while the repor
  }
 });
 
+test('S1 every student form keeps assignment_id in its POST URL, so a visit save returns to the same assignment', async () => {
+ const w = await world(newState());
+ const page = await renderPage(w);
+ const noReportPage = await renderPage(await world(newState({ report: null })));
+ const actionOf = (formId) => {
+  const tag = [...`${page.html}${noReportPage.html}`.matchAll(/<form\b[^>]*>/gi)].map((match) => match[0]).find((item) => attributesOf(item).id === formId);
+  assert.ok(tag, formId);
+  return new URL(attributesOf(tag).action.replaceAll('&amp;', '&'), `https://fixture.invalid${EDIT_URL}`);
+ };
+ for (const [formId, action] of [['endodontics-form', 'saveEndodonticsDraft'], ['endodontics-report-form', 'saveEndodonticsTreatmentReport'], ['endodontics-visit-form', 'createEndodonticsAttendance']]) {
+  const url = actionOf(formId);
+  assert.equal(url.pathname, `/endodontics-drafts/${DRAFT_ID}`, formId);
+  assert.equal(url.searchParams.get('_action'), action, formId);
+  assert.equal(url.searchParams.get('assignment_id'), ASSIGNMENT_ID, formId);
+ }
+ const posted = actionOf('endodontics-visit-form');
+ const after = await renderPage(w, { url: posted.pathname + posted.search, actionResults: { createEndodonticsAttendance: { data: { success: true, id: '41' } } } });
+ assert.equal(after.redirect, `/endodontics-drafts/${DRAFT_ID}?assignment_id=${ASSIGNMENT_ID}&visit_saved=41`);
+});
+
 test('S1 the add-visit form posts to the visit action with a required date and starts with exactly one intervention row', async () => {
  const w = await world(newState());
  const page = await renderPage(w);
  const tag = [...page.html.matchAll(/<form\b[^>]*>/gi)].map((match) => match[0]).find((item) => attributesOf(item).id === 'endodontics-visit-form');
  assert.ok(tag, 'visit form');
- assert.equal(attributesOf(tag).action, '/_actions/createEndodonticsAttendance');
+ assert.equal(new URL(attributesOf(tag).action, `https://fixture.invalid${EDIT_URL}`).searchParams.get('_action'), 'createEndodonticsAttendance');
  assert.equal(attributesOf(tag).method.toLowerCase(), 'post');
  const controls = controlsOf(formBlock(page.html, 'endodontics-visit-form'));
  assert.deepEqual(controls.map((control) => control.name), ['id', 'assignment_id', 'session_date', 'interventions.0.tooth', 'interventions.0.treatment']);
