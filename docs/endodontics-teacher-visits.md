@@ -17,7 +17,7 @@ The visit section is shown only when the report exists. A missing report hides t
 
 When the report exists, the list is loaded on its own. A failed load, including an exact `404`, is shown as an error inside the visit section. A `404` is not an empty list: the contract uses it for "invisible draft or no report yet". An empty list shows neutral copy. The report stays visible when the visit load fails.
 
-Each visit shows its session date, its interventions (tooth and treatment), and its approval state:
+Each visit shows its session date in long form, for example `Sesión: 10 de febrero de 2026`, its interventions (tooth and treatment), and its approval state. Date-only values (`YYYY-MM-DD`) are formatted with `formatDateOnlyLong` (`src/shared/dateOnly.ts`) in `es-AR`, pinned to UTC, so the same value shows the same day as the student page and never shifts with the viewer's time zone. The approval timestamp keeps its own `Date` format.
 
 - An approved visit shows `Visto bueno` and the approval time, formatted with `Date` in es-AR. The exact wire text of `approved_at` is UNKNOWN, so it is parsed and never compared as a string.
 - A pending visit shows `Pendiente de visto bueno` while the report is a `draft`.
@@ -74,8 +74,8 @@ The discharge read is loaded on its own. A failed read is shown as an error insi
 
 When a discharge exists it is read-only for everyone. The section shows:
 
-- the discharge date,
-- the return date, or `Sin retorno programado` when there is no planned return,
+- the discharge date in long form, for example `10 de marzo de 2026`,
+- the return date in long form, for example `24 de marzo de 2026`, or `Sin retorno programado` when there is no planned return,
 - the day count from `days_until_return`: `El retorno es el mismo día del alta.` for `0`, `Retorno a 1 día del alta.` for `1`, and `Retorno a N días del alta.` for `N`. No day count is shown when there is no return date.
 
 When no discharge exists and the viewer is an exact `teacher` with the close grant, the form is shown. It has these fields:

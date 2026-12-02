@@ -123,8 +123,9 @@ async function world(state) {
  const editorContent = await importModule('src/pods/endodontics-draft/editor-content.ts');
  const editorForm = await importModule('src/pods/endodontics-draft/editor-form.ts');
  const visits = await importModule('src/pods/endodontics-draft/teacher-visits.ts');
+ const dateOnly = await importModule('src/shared/dateOnly.ts');
  return {
-  state, api, editorForm, visits, ApiError: apiClient.ApiError, isTokenValid: jwt.isTokenValid, decodeJwt: jwt.decodeJwt,
+  state, api, editorForm, visits, formatDateOnlyLong: dateOnly.formatDateOnlyLong, ApiError: apiClient.ApiError, isTokenValid: jwt.isTokenValid, decodeJwt: jwt.decodeJwt,
   descriptors: editorContent.createEndodonticsEditorFieldDescriptors(),
   loadTeacherDetail: async (...args) => (await importModule('src/pods/endodontics-draft/teacher-detail.ts')).loadEndodonticsTeacherDetail(...args),
   component: null,
@@ -190,6 +191,7 @@ async function renderDetail(w, { token = teacherToken(), url = `/teacher-clinica
   EndodonticsDiagnosticFields: (_astro, props) => renderFields(w, props),
   EndodonticsTreatmentReportFields: (_astro, props) => { assert.equal(props.editable, false, 'teacher report renderer is read-only'); return `<div class="report-fixture">${esc(props.content.diagnosis ?? '')} ${esc(props.content.treatment_plan ?? '')}</div>`; },
   ...w.visits,
+  formatDateOnlyLong: w.formatDateOnlyLong,
   loadEndodonticsTeacherDetail: (...args) => { w.state.detailLoads = (w.state.detailLoads ?? 0) + 1; return w.loadTeacherDetail(...args); },
  });
  const output = await html(page({ createAstro: () => Astro }, {}, {}));
@@ -494,7 +496,8 @@ test('the visit section is absent when the report does not exist, and attendance
 test('each visit shows its date, interventions and approval state in Spanish', async () => {
  const page = await renderDetail(await world(newState({ visits: [APPROVED_VISIT, PENDING_VISIT] })));
  assert.match(page.html, /id="visits-title"/);
- for (const text of ['2026-11-03', '2026-11-04', 'Pulpectomía', 'Obturación']) assert.ok(page.html.includes(text), text);
+ for (const text of ['Sesión: 3 de noviembre de 2026', 'Sesión: 4 de noviembre de 2026', 'Pulpectomía', 'Obturación']) assert.ok(page.html.includes(text), text);
+ assert.equal(page.html.includes('2026-11-03'), false, 'no raw session date');
  assert.ok(page.html.includes('Visto bueno'), 'approved visit state');
  assert.ok(page.html.includes(approvedAtLabel(APPROVED_AT)), 'approved_at is formatted with Date in es-AR');
  assert.ok(page.html.includes('Pendiente de visto bueno'), 'pending visit state');
@@ -620,7 +623,7 @@ test('a present discharge shows its dates and the return copy for each days_unti
   ['N days', { return_date: '2026-12-20', days_until_return: 30 }, /Retorno a 30 días del alta\./],
  ]) {
   const page = await renderDetail(await world(newState({ report: CLOSED_REPORT, discharge: dischargeFixture(overrides) })), { token: grantedTeacher() });
-  assert.ok(page.html.includes('2026-11-20'), `${name}: discharge date`);
+  assert.ok(page.html.includes('20 de noviembre de 2026'), `${name}: discharge date in long form`);
   assert.match(page.html, copy, name);
   assert.equal(dischargeForm(page.html), undefined, `${name}: a present discharge is never editable`);
  }
@@ -675,6 +678,17 @@ test('the discharge notice shows only when the discharge loads after a save', as
  assert.equal(failed.html.includes('Alta registrada.'), false, 'no notice on a failed read');
  const noParameter = await renderDetail(await world(newState({ report: CLOSED_REPORT, discharge: dischargeFixture() })), { token: grantedTeacher() });
  assert.equal(noParameter.html.includes('Alta registrada.'), false, 'no notice without the marker');
+});
+
+test('session and discharge dates use the student long form, and 2026-03-01 never shifts to the day before', async () => {
+ const march = visitFixture({ id: '43', session_date: '2026-03-01', interventions: [{ tooth: '11', treatment: 'Control' }] });
+ const february = visitFixture({ id: '44', session_date: '2026-02-10', interventions: [{ tooth: '12', treatment: 'Limpieza' }] });
+ const dischargeOverrides = { discharge_date: '2026-03-10', return_date: '2026-03-24', days_until_return: 14 };
+ const page = await renderDetail(await world(newState({ report: CLOSED_REPORT, visits: [march, february], discharge: dischargeFixture(dischargeOverrides) })), { token: grantedTeacher() });
+ for (const text of ['Sesión: 1 de marzo de 2026', 'Sesión: 10 de febrero de 2026', 'Fecha de retorno: 24 de marzo de 2026']) assert.ok(page.html.includes(text), text);
+ assert.match(page.html, /Fecha de alta: <time datetime="2026-03-10"[^>]*>10 de marzo de 2026<\/time>/, 'discharge date in long form, machine date kept on <time>');
+ assert.equal(page.html.includes('28 de febrero'), false, 'no one-day shift');
+ assert.equal(page.html.includes('2026-03-24'), false, 'no raw return date');
 });
 
 test('a discharge success redirects with discharge_saved=1 before any reload', async () => {

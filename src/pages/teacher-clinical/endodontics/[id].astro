@@ -5,6 +5,7 @@ import { actions } from 'astro:actions';
 import EndodonticsDiagnosticFields from '../../../components/clinical/EndodonticsDiagnosticFields.astro';
 import EndodonticsTreatmentReportFields from '../../../components/clinical/EndodonticsTreatmentReportFields.astro';
 import { ApiError } from '../../../shared/apiClient';
+import { formatDateOnlyLong } from '../../../shared/dateOnly';
 import { decodeJwt, isTokenValid } from '../../../shared/jwt';
 import { teacherGrant } from '../../../pods/teacher-clinical/api';
 import { loadEndodonticsTeacherDetail, type EndodonticsTeacherDetail } from '../../../pods/endodontics-draft/teacher-detail';
@@ -147,7 +148,7 @@ const dateLabel = (value: string) => new Date(value).toLocaleString('es', { date
 					: visitRows.length === 0 ? <p role="status">{VISIT_COPY.empty}</p>
 					: <ol class="visit-list">
 						{visitRows.map((visit) => <li>
-							<p><strong>Sesión: {visit.session_date}</strong></p>
+							<p><strong>Sesión: {formatDateOnlyLong(visit.session_date)}</strong></p>
 							<ul>{visit.interventions.map((row) => <li>Pieza {row.tooth}: {row.treatment}</li>)}</ul>
 							{visit.teacher_approval ? <p>Visto bueno · <time datetime={visit.teacher_approval.approved_at}>{approvedAtLabel(visit.teacher_approval.approved_at)}</time></p>
 								: report.status === 'closed' ? <p>{VISIT_COPY.pendingClosed}</p>
@@ -169,8 +170,8 @@ const dateLabel = (value: string) => new Date(value).toLocaleString('es', { date
 				{dischargeNoticeVisible(dischargeSavedParam, discharge) && <p role="status">{DISCHARGE_COPY.saved}</p>}
 				{!discharge || discharge.status === 'unavailable' ? <p role="alert">{DISCHARGE_COPY.unavailable}</p>
 					: discharge.value ? <div>
-						<p>Fecha de alta: <time datetime={discharge.value.discharge_date}>{discharge.value.discharge_date}</time></p>
-						<p>Fecha de retorno: {discharge.value.return_date ?? 'Sin retorno programado'}</p>
+						<p>Fecha de alta: <time datetime={discharge.value.discharge_date}>{formatDateOnlyLong(discharge.value.discharge_date)}</time></p>
+						<p>Fecha de retorno: {discharge.value.return_date ? formatDateOnlyLong(discharge.value.return_date) : 'Sin retorno programado'}</p>
 						{returnDaysCopy(discharge.value) && <p>{returnDaysCopy(discharge.value)}</p>}
 					</div>
 					: canRecordDischarge ? <form method="POST" action={dischargeHref}>

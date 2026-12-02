@@ -8,6 +8,7 @@ import { actionHrefWithContext } from '../../pods/kinesiology-evaluation/api';
 import { ApiError, getEndodonticsTreatmentDischarge, getEndodonticsTreatmentReport, listEndodonticsTreatmentAttendance } from '../../pods/endodontics-draft/api';
 import { loadEndodonticsStudentSnapshot } from '../../pods/endodontics-draft/student-detail';
 import { isTokenValid } from '../../shared/jwt';
+import { formatDateOnlyLong } from '../../shared/dateOnly';
 
 // Spanish UI copy, following the neighbouring student pages. Action errors are internal and are never shown verbatim.
 const COPY = {
@@ -157,7 +158,6 @@ if (visible && treatmentReport?.status === 'closed' && !treatmentReportUnavailab
 		dischargeUnavailable = true;
 	}
 }
-const formatDay = (value: string): string => new Date(value).toLocaleDateString('es-AR', { timeZone: 'UTC', dateStyle: 'long' });
 const formatInstant = (value: string): string => new Date(value).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', dateStyle: 'short', timeStyle: 'short' });
 const dayCountCopy = (days: number): string => days === 0 ? COPY.sameDay : days === 1 ? '1 día entre el alta y el retorno' : `${days} días entre el alta y el retorno`;
 ---
@@ -224,7 +224,7 @@ const dayCountCopy = (days: number): string => days === 0 ? COPY.sameDay : days 
 				{visitsUnavailable ? <p class="notice error" role="alert">{COPY.visitsLoadFailed}</p>
 				: visits.length === 0 ? <p>{COPY.visitsEmpty}</p>
 				: <ol class="visit-list">{visits.map((visit) => <li class="visit-item">
-					<h3>Visita del {formatDay(visit.session_date)}</h3>
+					<h3>Visita del {formatDateOnlyLong(visit.session_date)}</h3>
 					<ul>{visit.interventions.map((intervention) => <li>Diente {intervention.tooth}: {intervention.treatment}</li>)}</ul>
 					<p class="visit-approval">{visit.teacher_approval ? `${COPY.visitApproved} · ${formatInstant(visit.teacher_approval.approved_at)}` : COPY.visitPending}</p>
 				</li>)}</ol>}
@@ -251,8 +251,8 @@ const dayCountCopy = (days: number): string => days === 0 ? COPY.sameDay : days 
 				{dischargeUnavailable ? <p class="notice error" role="alert">{COPY.dischargeLoadFailed}</p>
 				: discharge === null ? <p>{COPY.dischargeEmpty}</p>
 				: <dl class="discharge-summary">
-					<div><dt>Fecha del alta</dt><dd>{formatDay(discharge.discharge_date)}</dd></div>
-					<div><dt>Retorno</dt><dd>{discharge.return_date === null ? COPY.noReturn : formatDay(discharge.return_date)}</dd></div>
+					<div><dt>Fecha del alta</dt><dd>{formatDateOnlyLong(discharge.discharge_date)}</dd></div>
+					<div><dt>Retorno</dt><dd>{discharge.return_date === null ? COPY.noReturn : formatDateOnlyLong(discharge.return_date)}</dd></div>
 					{discharge.days_until_return !== null && <div><dt>Intervalo</dt><dd>{dayCountCopy(discharge.days_until_return)}</dd></div>}
 				</dl>}
 			</section>}
