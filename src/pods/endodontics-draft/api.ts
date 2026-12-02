@@ -1,6 +1,10 @@
 import type { AstroCookies } from 'astro';
 import { ApiError, apiFetch } from '../../shared/apiClient';
 import { isUuidV4 } from './create-idempotency';
+import { isCalendarDate, isInterventions, type EndodonticsAttendanceIntervention } from './attendance-input';
+import { validDischargeDates } from './discharge-input';
+
+export type { EndodonticsAttendanceIntervention } from './attendance-input';
 
 export { ApiError };
 
@@ -239,5 +243,137 @@ export async function closeEndodonticsTreatmentReport(id: string, expectedVersio
   method: 'POST', body: { expected_version: expectedVersion, expected_draft_version: expectedDraftVersion }, cookies,
  }), id);
  if (result.status !== 'closed' || BigInt(result.version) <= BigInt(expectedVersion)) throw new Error('Endodontics treatment report closure could not be confirmed.');
+ return result;
+}
+
+/* ---- Dated attendance (visits), per-visit teacher approval, and discharge (contract sections 1-5) ---- */
+
+export interface EndodonticsTeacherApproval { approved_by: string; approved_at: string; teacher_habilitation_id: string }
+export interface EndodonticsTreatmentAttendance {
+ id: string;
+ draft_id: string;
+ session_date: string;
+ interventions: EndodonticsAttendanceIntervention[];
+ teacher_approval: EndodonticsTeacherApproval | null;
+}
+export interface EndodonticsAttendanceApproval {
+ id: string;
+ draft_id: string;
+ approved_by: string;
+ approved_at: string;
+ teacher_habilitation_id: string;
+}
+export interface EndodonticsTreatmentDischarge {
+ draft_id: string;
+ discharge_date: string;
+ return_date: string | null;
+ created_by: string;
+ created_at: string;
+ teacher_habilitation_id: string;
+ days_until_return: number | null;
+}
+
+const VISIT_KEYS = ['id', 'draft_id', 'session_date', 'interventions', 'teacher_approval'];
+const TEACHER_APPROVAL_KEYS = ['approved_by', 'approved_at', 'teacher_habilitation_id'];
+const CREATED_VISIT_KEYS = ['id', 'draft_id', 'session_date', 'interventions'];
+const APPROVAL_KEYS = ['id', 'draft_id', 'approved_by', 'approved_at', 'teacher_habilitation_id'];
+const DISCHARGE_KEYS = ['draft_id', 'discharge_date', 'return_date', 'created_by', 'created_at', 'teacher_habilitation_id', 'days_until_return'];
+const INVALID_VISIT = 'Endodontics attendance response is invalid.';
+const INVALID_DISCHARGE = 'Endodontics discharge response is invalid.';
+
+/** The contract leaves the exact `approved_at` text UNKNOWN: any non-empty string that Date parses. It is never string-compared. */
+function parsedTimestamp(value: unknown): value is string {
+ return typeof value === 'string' && value.length > 0 && Number.isFinite(Date.parse(value));
+}
+function sameInterventions(actual: unknown, expected: EndodonticsAttendanceIntervention[]): boolean {
+ return isInterventions(actual) && actual.length === expected.length
+  && actual.every((row, index) => row.tooth === expected[index].tooth && row.treatment === expected[index].treatment);
+}
+function checkedVisit(value: unknown, draftId: string): EndodonticsTreatmentAttendance {
+ if (!record(value) || !exactKeys(value, VISIT_KEYS) || !validId(value.id) || value.draft_id !== draftId
+  || !isCalendarDate(value.session_date) || !isInterventions(value.interventions)) {
+  throw new Error(INVALID_VISIT);
+ }
+ const approval = value.teacher_approval;
+ if (approval !== null && !(record(approval) && exactKeys(approval, TEACHER_APPROVAL_KEYS)
+  && uuid(approval.approved_by) && parsedTimestamp(approval.approved_at) && uuid(approval.teacher_habilitation_id))) {
+  throw new Error(INVALID_VISIT);
+ }
+ return value as unknown as EndodonticsTreatmentAttendance;
+}
+function checkedDischarge(value: unknown, draftId: string): EndodonticsTreatmentDischarge {
+ if (!record(value) || !exactKeys(value, DISCHARGE_KEYS)) throw new Error(INVALID_DISCHARGE);
+ const { draft_id, discharge_date, return_date, days_until_return, created_by, created_at, teacher_habilitation_id } = value;
+ const datesValid = (return_date === null || typeof return_date === 'string') && validDischargeDates(discharge_date, return_date);
+ // Day count is computed on read: null exactly when there is no return date, otherwise a whole number of days.
+ const daysValid = return_date === null ? days_until_return === null : Number.isInteger(days_until_return) && (days_until_return as number) >= 0;
+ if (draft_id !== draftId || !datesValid || !daysValid || !uuid(created_by) || !iso(created_at) || !uuid(teacher_habilitation_id)) {
+  throw new Error(INVALID_DISCHARGE);
+ }
+ return {
+  draft_id: draftId, discharge_date: discharge_date as string, return_date: return_date as string | null, created_by, created_at,
+  teacher_habilitation_id, days_until_return: days_until_return as number | null,
+ };
+}
+
+/** Visit list for one report (GET section 2), ordered by the server; no pagination. */
+export async function listEndodonticsTreatmentAttendance(id: string, cookies: AstroCookies): Promise<EndodonticsTreatmentAttendance[]> {
+ const path = treatmentReportPath(id);
+ const response = await apiFetch<unknown>(`${path}/attendance`, { cookies });
+ if (!record(response) || !exactKeys(response, ['items']) || !Array.isArray(response.items)) throw new Error(INVALID_VISIT);
+ return response.items.map((item: unknown) => checkedVisit(item, id));
+}
+
+/**
+ * Creates one visit (POST section 1). The contract is not idempotent and sends no version: the request is never retried here,
+ * and a failure leaves the outcome uncertain for the caller to resolve by reloading the list.
+ */
+export async function createEndodonticsTreatmentAttendance(id: string, input: { session_date: string; interventions: EndodonticsAttendanceIntervention[] }, cookies: AstroCookies): Promise<EndodonticsTreatmentAttendance> {
+ const path = treatmentReportPath(id);
+ if (!isCalendarDate(input.session_date) || !isInterventions(input.interventions)) throw new Error('Endodontics attendance input is invalid.');
+ const sessionDate = input.session_date;
+ const interventions = input.interventions;
+ const result = await apiFetch<unknown>(`${path}/attendance`, { method: 'POST', body: { session_date: sessionDate, interventions }, cookies });
+ if (!record(result) || !exactKeys(result, CREATED_VISIT_KEYS) || !validId(result.id) || result.draft_id !== id
+  || result.session_date !== sessionDate || !sameInterventions(result.interventions, interventions)) {
+  throw new Error('Endodontics attendance creation could not be confirmed.');
+ }
+ return { id: result.id, draft_id: id, session_date: sessionDate, interventions, teacher_approval: null };
+}
+
+/** Teacher approval of one visit (POST section 3). The body is an empty object; no version is sent and nothing is retried. */
+export async function approveEndodonticsTreatmentAttendance(id: string, attendanceId: string, cookies: AstroCookies): Promise<EndodonticsAttendanceApproval> {
+ const path = treatmentReportPath(id);
+ if (!validId(attendanceId)) throw new Error('Endodontics attendance id is invalid.');
+ const result = await apiFetch<unknown>(`${path}/attendance/${attendanceId}/approve`, { method: 'POST', body: {}, cookies });
+ if (!record(result) || !exactKeys(result, APPROVAL_KEYS) || result.id !== attendanceId || result.draft_id !== id
+  || !uuid(result.approved_by) || !iso(result.approved_at) || !uuid(result.teacher_habilitation_id)) {
+  throw new Error('Endodontics attendance approval could not be confirmed.');
+ }
+ return { id: attendanceId, draft_id: id, approved_by: result.approved_by, approved_at: result.approved_at, teacher_habilitation_id: result.teacher_habilitation_id };
+}
+
+/** Discharge read (GET section 4). Returns null only for the exact not-found message: no discharge exists yet. */
+export async function getEndodonticsTreatmentDischarge(id: string, cookies: AstroCookies): Promise<EndodonticsTreatmentDischarge | null> {
+ const path = treatmentReportPath(id);
+ try {
+  return checkedDischarge(await apiFetch<unknown>(`${path}/discharge`, { cookies }), id);
+ } catch (error) {
+  if (error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND'
+   && error.message === 'endodontics treatment discharge was not found') return null;
+  throw error;
+ }
+}
+
+/** Single discharge write (POST section 5). A blank return date is sent as null; dates are validated before any request. */
+export async function createEndodonticsTreatmentDischarge(id: string, input: { discharge_date: string; return_date: string | null }, cookies: AstroCookies): Promise<EndodonticsTreatmentDischarge> {
+ const path = treatmentReportPath(id);
+ const dischargeDate = input.discharge_date;
+ const returnDate = input.return_date;
+ if (!validDischargeDates(dischargeDate, returnDate)) throw new Error('Endodontics discharge dates are invalid.');
+ const result = checkedDischarge(await apiFetch<unknown>(`${path}/discharge`, {
+  method: 'POST', body: { discharge_date: dischargeDate, return_date: returnDate }, cookies,
+ }), id);
+ if (result.discharge_date !== dischargeDate || result.return_date !== returnDate) throw new Error('Endodontics discharge creation could not be confirmed.');
  return result;
 }
