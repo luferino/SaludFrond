@@ -16,6 +16,7 @@ const { transform } = require('@astrojs/compiler');
 const root = new URL('../', import.meta.url);
 const pagePath = 'src/pages/endodontics-drafts/[id].astro';
 const componentPath = 'src/components/clinical/EndodonticsDiagnosticFields.astro';
+const reportComponentPath = 'src/components/clinical/EndodonticsTreatmentReportFields.astro';
 const ids = {
  patient: 'a1b2c3d4-e5f6-4890-abcd-ef0123456789', subject: '01234567-89ab-4def-8123-456789abcdef',
  group: 'abcdef01-2345-4789-abcd-ef0123456789', actor: '11111111-2222-4333-8444-555555555555',
@@ -52,10 +53,19 @@ function reportFixture(overrides = {}) {
   created_at: iso, updated_at: iso, closed_by: null, closed_at: null, teacher_habilitation_id: null, ...overrides,
  };
 }
+const TEACHER = '33333333-4444-4555-8666-777777777777';
+const TEACHER_HAB = '44444444-5555-4666-8777-888888888888';
+const APPROVED_AT = '2026-11-03T15:30:00.000Z';
+const visitFixture = (overrides = {}) => ({ id: '101', draft_id: DRAFT_ID, session_date: '2026-11-02', interventions: [{ tooth: '36', treatment: 'Pulpotomía' }], teacher_approval: null, ...overrides });
+const approvedVisit = () => visitFixture({ id: '102', session_date: '2026-11-09', interventions: [{ tooth: '46', treatment: 'Obturación' }], teacher_approval: { approved_by: TEACHER, approved_at: APPROVED_AT, teacher_habilitation_id: TEACHER_HAB } });
+const closedReport = (overrides = {}) => reportFixture({ status: 'closed', version: '3', closed_by: TEACHER, closed_at: iso, teacher_habilitation_id: TEACHER_HAB, ...overrides });
+const dischargeFixture = (overrides = {}) => ({ draft_id: DRAFT_ID, discharge_date: '2026-11-20', return_date: '2026-12-04', created_by: TEACHER, created_at: iso, teacher_habilitation_id: TEACHER_HAB, days_until_return: 14, ...overrides });
+
 function newState(overrides = {}) {
  return {
   draft: draftFixture(), assignments: [assignment()], contexts: [{ subject_id: ids.subject, academic_group_id: ids.group }],
-  report: reportFixture(), draftStatus: 0, patch: null, calls: 0, reportReads: 0, patches: [], creates: [], reportWrites: [], ...overrides,
+  report: reportFixture(), draftStatus: 0, patch: null, calls: 0, reportReads: 0, patches: [], creates: [], reportWrites: [],
+  visits: [], attendance: null, attendanceReads: 0, attendanceWrites: [], attendanceWrite: null, discharge: null, dischargeReads: 0, ...overrides,
  };
 }
 function backend(state) {
@@ -98,6 +108,30 @@ function backend(state) {
    state.creates.push(JSON.parse(init.body));
    return json(draftFixture({ id: '9', content: {} }), 201);
   }
+  if (pathname === `/endodontics-drafts/${DRAFT_ID}/treatment-report/attendance`) {
+   if (method === 'GET') {
+    state.attendanceReads += 1;
+    if (state.attendance === 'error') return json({ error: { message: 'backend' } }, 500);
+    if (state.attendance === 'missing') return json({ error: { code: 'NOT_FOUND', message: 'endodontics treatment report was not found' } }, 404);
+    return json({ items: state.visits });
+   }
+   if (method === 'POST') {
+    const body = JSON.parse(init.body);
+    state.attendanceWrites.push(body);
+    if (state.attendanceWrite === 'network') throw new TypeError('fetch failed');
+    if (state.attendanceWrite) return json({ error: { message: 'rejected' } }, state.attendanceWrite);
+    const visit = { id: String(100 + state.visits.length + 1), draft_id: DRAFT_ID, session_date: body.session_date, interventions: body.interventions };
+    state.visits.push({ ...visit, teacher_approval: null });
+    state.report = { ...state.report, version: String(Number(state.report.version) + 1) };
+    return json(visit, 201);
+   }
+  }
+  if (method === 'GET' && pathname === `/endodontics-drafts/${DRAFT_ID}/treatment-report/discharge`) {
+   state.dischargeReads += 1;
+   if (state.discharge === 'error') return json({ error: { message: 'backend' } }, 500);
+   if (!state.discharge) return json({ error: { code: 'NOT_FOUND', message: 'endodontics treatment discharge was not found' } }, 404);
+   return json(state.discharge);
+  }
   throw new Error(`Unexpected ${method} ${pathname}`);
  };
 }
@@ -137,6 +171,8 @@ async function world(state) {
   descriptors: (await importModule('src/pods/endodontics-draft/editor-content.ts')).createEndodonticsEditorFieldDescriptors(),
   formMarker: await importModule('src/pods/endodontics-draft/editor-form.ts'),
   component: null,
+  reportDescriptors: (await importModule('src/pods/endodontics-draft/treatment-report-fields.ts')).createEndodonticsTreatmentReportFieldDescriptors,
+  readReportValue: (await importModule('src/pods/endodontics-draft/treatment-report-browser-form.ts')).readTreatmentReportValue,
  };
 }
 
@@ -179,31 +215,39 @@ async function renderFields(w, props) {
  });
  return w.component({ createAstro: () => ({ props }) }, props, {});
 }
-async function renderReportFields(_w, { content, editable }) {
- const disabled = editable ? '' : ' disabled';
- const diagnosis = content?.diagnosis == null ? '' : esc(content.diagnosis);
- return `<div data-treatment-report-fields><fieldset${disabled}><label>Diagnóstico del tratamiento</label><textarea name="diagnosis">${diagnosis}</textarea></fieldset></div>`;
+/** Render the real report fields component from source, with the same descriptors and value reader the browser form uses. */
+async function renderReportComponent(w, props) {
+ w.reportComponent ??= await compileAstro(reportComponentPath, {
+  ...runtime, createEndodonticsTreatmentReportFieldDescriptors: w.reportDescriptors, readTreatmentReportValue: w.readReportValue,
+ });
+ return w.reportComponent({ createAstro: () => ({ props }) }, props, {});
 }
 
 /** Render the real page; a redirect is returned as its location, every other response as its HTML. */
 async function renderPage(w, { url = EDIT_URL, token = sessionToken(), actionResults = {} } = {}) {
  const pageUrl = new URL(url, 'https://fixture.invalid');
  const stub = (name) => Object.assign(() => undefined, { toString: () => `/_actions/${name}` });
- const actions = { saveEndodonticsDraft: stub('saveEndodonticsDraft'), saveEndodonticsTreatmentReport: stub('saveEndodonticsTreatmentReport') };
+ const actions = {
+  saveEndodonticsDraft: stub('saveEndodonticsDraft'), saveEndodonticsTreatmentReport: stub('saveEndodonticsTreatmentReport'),
+  createEndodonticsAttendance: stub('createEndodonticsAttendance'),
+ };
  const Astro = {
   params: { id: DRAFT_ID }, url: pageUrl,
   cookies: { get: (name) => (name === 'session' && token ? { value: token } : undefined), set() {}, delete() {} },
   getActionResult: (action) => action === actions.saveEndodonticsDraft ? actionResults.saveEndodonticsDraft
-   : action === actions.saveEndodonticsTreatmentReport ? actionResults.saveEndodonticsTreatmentReport : undefined,
+   : action === actions.saveEndodonticsTreatmentReport ? actionResults.saveEndodonticsTreatmentReport
+   : action === actions.createEndodonticsAttendance ? actionResults.createEndodonticsAttendance : undefined,
   request: new Request(pageUrl), response: { headers: new Headers() },
   redirect: (location) => `REDIRECT:${location}`,
  };
  const page = await compileAstro(pagePath, {
   ...runtime, actions, isInputError: () => false, ApiError: (await w.importModule('src/shared/apiClient.ts')).ApiError, Layout: null,
   EndodonticsDiagnosticFields: (_astro, props) => renderFields(w, props),
-  EndodonticsTreatmentReportFields: (_astro, props) => renderReportFields(w, props),
+  EndodonticsTreatmentReportFields: (_astro, props) => renderReportComponent(w, props),
   getEndodonticsTreatmentReport: (draftId) => w.importModule('src/pods/endodontics-draft/api.ts').then(({ getEndodonticsTreatmentReport }) => getEndodonticsTreatmentReport(draftId, cookies(token))),
   loadEndodonticsStudentSnapshot: w.snapshot, isTokenValid: w.isTokenValid,
+  listEndodonticsTreatmentAttendance: (...args) => w.importModule('src/pods/endodontics-draft/api.ts').then((api) => api.listEndodonticsTreatmentAttendance(...args)),
+  getEndodonticsTreatmentDischarge: (...args) => w.importModule('src/pods/endodontics-draft/api.ts').then((api) => api.getEndodonticsTreatmentDischarge(...args)),
  });
  const output = await html(page({ createAstro: () => Astro }, {}, {}));
  if (output.startsWith('REDIRECT:')) return { redirect: output.slice('REDIRECT:'.length), html: '', cacheControl: Astro.response.headers.get('Cache-Control') };
@@ -504,4 +548,201 @@ test('the create action sends exactly one POST for assignment_id only and reject
  const extra = await w.server.createEndodonticsDraft.handler(formOf([['assignment_id', ASSIGNMENT_ID], ['patient_id', ids.patient]]), { cookies: cookies() });
  assert.equal(extra.success, false);
  assert.equal(w.state.creates.length, 1);
+});
+
+// ---- Dated visits, visit save, read-only session_count and read-only discharge (T2, S1 S3 S4 S5) ----
+const esLong = (value) => new Date(value).toLocaleDateString('es-AR', { timeZone: 'UTC', dateStyle: 'long' });
+const esDateTime = (value) => new Date(value).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', dateStyle: 'short', timeStyle: 'short' });
+const sectionOf = (markup, titleId) => {
+ const start = markup.indexOf(`aria-labelledby="${titleId}"`);
+ return start < 0 ? '' : markup.slice(start, markup.indexOf('</section>', start));
+};
+const visitForm = (rows = [['36', 'Pulpotomía']], date = '2026-11-02') => formOf([
+ ['id', DRAFT_ID], ['assignment_id', ASSIGNMENT_ID], ['session_date', date],
+ ...rows.flatMap(([tooth, treatment], index) => [[`interventions.${index}.tooth`, tooth], [`interventions.${index}.treatment`, treatment]]),
+]);
+const reportSaveData = (expectedReportVersion, text = 'Pulpitis aguda') => formOf([
+ ['draft_id', DRAFT_ID], ['assignment_id', ASSIGNMENT_ID], ['expected_version', '1'], ['expected_report_version', expectedReportVersion],
+ ['__field.diagnosis', 'set'], ['diagnosis', text],
+]);
+
+test('S1 the visits section is absent without a treatment report and never reads attendance', async () => {
+ const w = await world(newState({ report: null }));
+ const page = await renderPage(w);
+ assert.equal(page.html.includes('visits-title'), false);
+ assert.equal(page.html.includes('Visitas'), false);
+ assert.equal(w.state.attendanceReads, 0);
+});
+
+test('S1 each visit lists its date, interventions and approval state, with the approval time formatted for es-AR and never raw', async () => {
+ const w = await world(newState({ visits: [visitFixture(), approvedVisit()] }));
+ const page = await renderPage(w);
+ const section = sectionOf(page.html, 'visits-title');
+ assert.match(page.html, /<h2 id="visits-title"[^>]*>Visitas<\/h2>/);
+ assert.ok(section.includes(esLong('2026-11-02')));
+ assert.ok(section.includes(esLong('2026-11-09')));
+ assert.ok(section.includes('Pulpotomía'));
+ assert.ok(section.includes('Obturación'));
+ assert.ok(section.includes('Pendiente de visto bueno'));
+ assert.ok(section.includes('Visto bueno del docente'));
+ assert.ok(section.includes(esDateTime(APPROVED_AT)));
+ assert.equal(section.includes(APPROVED_AT), false);
+ assert.equal(w.state.attendanceReads, 1);
+});
+
+test('S1 an empty visit list shows the short empty state, not an error', async () => {
+ const w = await world(newState({ visits: [] }));
+ const section = sectionOf((await renderPage(w)).html, 'visits-title');
+ assert.ok(section.includes('Todavía no hay visitas registradas.'));
+ assert.equal(section.includes('No se pudieron cargar las visitas.'), false);
+});
+
+test('S1 an attendance load failure or a 404 shows an error only inside the visits section and keeps the report and diagnostic usable', async () => {
+ for (const attendance of ['error', 'missing']) {
+  const w = await world(newState({ attendance }));
+  const page = await renderPage(w);
+  const section = sectionOf(page.html, 'visits-title');
+  assert.ok(section.includes('No se pudieron cargar las visitas.'), attendance);
+  assert.equal(section.includes('Todavía no hay visitas registradas.'), false, attendance);
+  assert.match(page.html, /id="endodontics-report-form"/, attendance);
+  assert.match(page.html, /id="endodontics-form"/, attendance);
+  assert.equal(page.html.includes('backend'), false, attendance);
+ }
+});
+
+test('S1 the add-visit form is shown only to an editable student while the report is a draft', async () => {
+ for (const [state, token, shown] of [
+  [newState(), sessionToken(), true],
+  [newState({ report: closedReport() }), sessionToken(), false],
+  [newState(), sessionToken({ permissions: ['endodontics-drafts:read'] }), false],
+  [newState({ report: null }), sessionToken(), false],
+ ]) {
+  const w = await world(state);
+  const page = await renderPage(w, { token });
+  assert.equal(/id="endodontics-visit-form"/.test(page.html), shown, JSON.stringify(shown));
+ }
+});
+
+test('S1 the add-visit form posts to the visit action with a required date and starts with exactly one intervention row', async () => {
+ const w = await world(newState());
+ const page = await renderPage(w);
+ const tag = [...page.html.matchAll(/<form\b[^>]*>/gi)].map((match) => match[0]).find((item) => attributesOf(item).id === 'endodontics-visit-form');
+ assert.ok(tag, 'visit form');
+ assert.equal(attributesOf(tag).action, '/_actions/createEndodonticsAttendance');
+ assert.equal(attributesOf(tag).method.toLowerCase(), 'post');
+ const controls = controlsOf(formBlock(page.html, 'endodontics-visit-form'));
+ assert.deepEqual(controls.map((control) => control.name), ['id', 'assignment_id', 'session_date', 'interventions.0.tooth', 'interventions.0.treatment']);
+ assert.equal(controls.find((control) => control.name === 'id').value, DRAFT_ID);
+ assert.equal(controls.find((control) => control.name === 'assignment_id').value, ASSIGNMENT_ID);
+ const dateTag = page.html.match(/<input[^>]*name="session_date"[^>]*>/)[0];
+ assert.match(dateTag, /type="date"/);
+ assert.match(dateTag, /\brequired\b/);
+ assert.equal(page.html.includes('interventions.1.'), false);
+});
+
+test('S1 a successful visit save redirects with visit_saved before any read, and the notice shows only when that visit is in the fresh list', async () => {
+ const w = await world(newState());
+ const result = await w.server.createEndodonticsAttendance.handler(visitForm(), { cookies: cookies() });
+ assert.deepEqual(JSON.parse(JSON.stringify(result)), { success: true, id: '101' });
+ assert.equal(w.state.attendanceWrites.length, 1);
+ const redirect = await renderPage(w, { actionResults: { createEndodonticsAttendance: { data: result } } });
+ assert.equal(redirect.redirect, `/endodontics-drafts/${DRAFT_ID}?assignment_id=${ASSIGNMENT_ID}&visit_saved=101`);
+ assert.equal(w.state.attendanceReads, 0);
+ const fresh = await renderPage(w, { url: `${EDIT_URL}&visit_saved=101` });
+ assert.ok(sectionOf(fresh.html, 'visits-title').includes('Visita registrada.'));
+ const stale = await renderPage(w, { url: `${EDIT_URL}&visit_saved=999` });
+ assert.equal(stale.html.includes('Visita registrada.'), false);
+});
+
+test('S1 action failures show the action copy in an alert; an uncertain or conflicting save hides the form, a known rejection keeps it', async () => {
+ const { ENDO_ATTENDANCE_CREATE_COPY: copy } = await (await world(newState())).importModule('src/pods/endodontics-draft/actions/create-attendance.ts');
+ for (const [write, outcome, formShown] of [['network', 'uncertain', false], [409, 'conflict', false], [422, 'rejected', true]]) {
+  const w = await world(newState({ attendanceWrite: write }));
+  const result = await w.server.createEndodonticsAttendance.handler(visitForm(), { cookies: cookies() });
+  assert.equal(result.success, false, outcome);
+  assert.equal(result.outcome, outcome, outcome);
+  const page = await renderPage(w, { actionResults: { createEndodonticsAttendance: { data: result } } });
+  // Astro adds scope classes to elements, so the alert is matched by its class list, role and text.
+ const alerts = [...page.html.matchAll(/<p class="notice error[^"]*" role="alert">([^<]*)<\/p>/g)].map((match) => match[1]);
+ assert.ok(alerts.includes(copy[outcome]), outcome);
+  assert.equal(/id="endodontics-visit-form"/.test(page.html), formShown, outcome);
+  assert.equal(w.state.attendanceWrites.length, 1, outcome);
+ }
+});
+
+test('S5 after a visit save the reloaded report carries the bumped report version, and a report save with that version succeeds while the old one conflicts', async () => {
+ const w = await world(newState());
+ const result = await w.server.createEndodonticsAttendance.handler(visitForm(), { cookies: cookies() });
+ assert.equal(result.success, true);
+ assert.equal(w.state.report.version, '3');
+ const page = await renderPage(w, { url: `${EDIT_URL}&visit_saved=${result.id}` });
+ assert.equal(controlsOf(formBlock(page.html, 'endodontics-report-form')).find((control) => control.name === 'expected_report_version').value, '3');
+ const stale = await w.server.saveEndodonticsTreatmentReport.handler(reportSaveData('2', 'Cambio viejo'), { cookies: cookies() });
+ assert.equal(stale.outcome, 'conflict');
+ const fresh = await w.server.saveEndodonticsTreatmentReport.handler(reportSaveData('3'), { cookies: cookies() });
+ assert.equal(fresh.success, true);
+ assert.equal(w.state.reportWrites.length, 1);
+});
+
+test('S4 session_count is read-only with its effective value only when at least one visit exists', async () => {
+ const report = reportFixture({ content: { session_count: 2, diagnosis: 'REPORT-CONTENT-MARKER', treated_teeth: ['36'] } });
+ const none = await renderPage(await world(newState({ report, visits: [] })));
+ assert.equal(controlNamed(none.html, 'session_count').value, '2');
+ assert.ok(none.html.includes('aria-label="Borrar Número de sesiones"'));
+ const withVisit = await renderPage(await world(newState({ report, visits: [visitFixture()] })));
+ assert.equal(/name="session_count"/.test(withVisit.html), false);
+ assert.equal(withVisit.html.includes('aria-label="Borrar Número de sesiones"'), false);
+ assert.match(withVisit.html, /data-readonly-path="session_count"[\s\S]{0,400}?>2</);
+ assert.match(withVisit.html, /name="diagnosis"/);
+});
+
+test('S4 a report save after visits does not send session_count, so the stored value is carried into the replacement', async () => {
+ const report = reportFixture({ content: { session_count: 2, diagnosis: 'REPORT-CONTENT-MARKER', treated_teeth: ['36'] } });
+ const w = await world(newState({ report, visits: [visitFixture()] }));
+ const page = await renderPage(w);
+ assert.equal(/name="session_count"/.test(formBlock(page.html, 'endodontics-report-form')), false);
+ const saved = await w.server.saveEndodonticsTreatmentReport.handler(reportSaveData('2', 'Pulpitis aguda'), { cookies: cookies() });
+ assert.equal(saved.success, true);
+ assert.equal(w.state.reportWrites[0].body.content.session_count, 2);
+ assert.equal(w.state.reportWrites[0].body.content.diagnosis, 'Pulpitis aguda');
+});
+
+test('S3 the discharge section is never loaded while the report is a draft', async () => {
+ const w = await world(newState());
+ const page = await renderPage(w);
+ assert.equal(page.html.includes('discharge-title'), false);
+ assert.equal(w.state.dischargeReads, 0);
+});
+
+test('S3 a closed report without a discharge shows the no-discharge copy and no visit form', async () => {
+ const w = await world(newState({ report: closedReport() }));
+ const page = await renderPage(w);
+ assert.ok(sectionOf(page.html, 'discharge-title').includes('Todavía no hay alta registrada.'));
+ assert.equal(w.state.dischargeReads, 1);
+ assert.equal(/id="endodontics-visit-form"/.test(page.html), false);
+});
+
+test('S3 a closed discharge shows its date, return date and the same-day, N-day and no-return copy', async () => {
+ const cases = [
+  [dischargeFixture({ return_date: null, days_until_return: null }), 'Sin retorno programado', null],
+  [dischargeFixture({ return_date: '2026-11-20', days_until_return: 0 }), 'Retorno el mismo día', null],
+  [dischargeFixture({ return_date: '2026-12-04', days_until_return: 14 }), '14 días entre el alta y el retorno', null],
+  [dischargeFixture({ return_date: '2026-11-21', days_until_return: 1 }), '1 día entre el alta y el retorno', null],
+ ];
+ for (const [discharge, copy] of cases) {
+  const w = await world(newState({ report: closedReport(), discharge }));
+  const section = sectionOf((await renderPage(w)).html, 'discharge-title');
+  assert.ok(section.includes(esLong(discharge.discharge_date)), copy);
+  assert.ok(section.includes(copy), copy);
+  if (discharge.return_date === null) assert.equal(section.includes('días'), false, copy);
+ }
+});
+
+test('S3 a discharge load failure is isolated to the discharge section while the closed report and visits keep rendering', async () => {
+ const w = await world(newState({ report: closedReport(), discharge: 'error', visits: [approvedVisit()] }));
+ const page = await renderPage(w);
+ assert.ok(sectionOf(page.html, 'discharge-title').includes('No se pudo cargar el alta.'));
+ assert.ok(sectionOf(page.html, 'visits-title').includes('Obturación'));
+ assert.ok(page.html.includes('Versión guardada del informe'));
+ assert.equal(page.html.includes('backend'), false);
 });
