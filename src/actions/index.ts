@@ -38,6 +38,9 @@ import { handleCreateEndodonticsDraft } from '../pods/endodontics-draft/actions/
 import { handleSaveEndodonticsNativeForm } from '../pods/endodontics-draft/actions/save';
 import { handleSaveEndodonticsTreatmentReport } from '../pods/endodontics-draft/actions/save-treatment-report';
 import { handleCloseEndodonticsTreatmentReport } from '../pods/endodontics-draft/actions/close-treatment-report';
+import { handleCreateEndodonticsAttendance } from '../pods/endodontics-draft/actions/create-attendance';
+import { handleApproveEndodonticsAttendance } from '../pods/endodontics-draft/actions/approve-attendance';
+import { handleCreateEndodonticsDischarge } from '../pods/endodontics-draft/actions/create-discharge';
 
 const UUID_INPUT = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 const ID_INPUT = z.string().regex(/^[1-9]\d{0,18}$/);
@@ -321,6 +324,27 @@ export const server = {
 			irreversible_confirmed: z.literal('on'),
 		}).strict(),
 		handler: handleCloseEndodonticsTreatmentReport,
+	}),
+	createEndodonticsAttendance: defineAction({
+		accept: 'form',
+		handler: handleCreateEndodonticsAttendance,
+	}),
+	approveEndodonticsAttendance: defineAction({
+		accept: 'form',
+		input: z.object({
+			id: z.string(),
+			attendance_id: z.string(),
+		}).strict(),
+		handler: handleApproveEndodonticsAttendance,
+	}),
+	createEndodonticsDischarge: defineAction({
+		accept: 'form',
+		input: z.object({
+			id: z.string(),
+			discharge_date: z.string(),
+			return_date: z.string().optional(),
+		}).strict(),
+		handler: handleCreateEndodonticsDischarge,
 	}),
 	enableHygieneSubject: defineAction({
 		accept: 'form',

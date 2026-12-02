@@ -133,6 +133,9 @@ async function evaluateRegistry() {
 		'../pods/endodontics-draft/actions/save': ['handleSaveEndodonticsNativeForm'],
 		'../pods/endodontics-draft/actions/save-treatment-report': ['handleSaveEndodonticsTreatmentReport'],
 		'../pods/endodontics-draft/actions/close-treatment-report': ['handleCloseEndodonticsTreatmentReport'],
+		'../pods/endodontics-draft/actions/create-attendance': ['handleCreateEndodonticsAttendance'],
+		'../pods/endodontics-draft/actions/approve-attendance': ['handleApproveEndodonticsAttendance'],
+		'../pods/endodontics-draft/actions/create-discharge': ['handleCreateEndodonticsDischarge'],
 	};
 	const sandbox = vm.createContext({});
 	const code = await source(registryPath);

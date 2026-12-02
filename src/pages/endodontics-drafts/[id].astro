@@ -4,7 +4,8 @@ import { actions, isInputError } from 'astro:actions';
 import Layout from '../../layouts/Layout.astro';
 import EndodonticsDiagnosticFields from '../../components/clinical/EndodonticsDiagnosticFields.astro';
 import EndodonticsTreatmentReportFields from '../../components/clinical/EndodonticsTreatmentReportFields.astro';
-import { ApiError, getEndodonticsTreatmentReport } from '../../pods/endodontics-draft/api';
+import { actionHrefWithContext } from '../../pods/kinesiology-evaluation/api';
+import { ApiError, getEndodonticsTreatmentDischarge, getEndodonticsTreatmentReport, listEndodonticsTreatmentAttendance } from '../../pods/endodontics-draft/api';
 import { loadEndodonticsStudentSnapshot } from '../../pods/endodontics-draft/student-detail';
 import { isTokenValid } from '../../shared/jwt';
 
@@ -30,8 +31,22 @@ const COPY = {
 	reportConflict: 'El informe cambió o se cerró en otra sesión. Revisá el informe guardado antes de volver a editar.',
 	reportUncertain: 'No se pudo confirmar el guardado. Revisá el informe guardado antes de volver a intentar.',
 	reportUnavailable: 'No se pudo verificar el informe de tratamiento. El diagnóstico sigue disponible; el informe no está habilitado para editar.',
+	visitSaved: 'Visita registrada.',
+	visitUncertain: 'No se pudo confirmar el registro de la visita. No la vuelvas a enviar: recargá la lista de visitas para ver si quedó guardada.',
+	visitsEmpty: 'Todavía no hay visitas registradas.',
+	visitsLoadFailed: 'No se pudieron cargar las visitas. Recargá la página para intentarlo de nuevo.',
+	visitApproved: 'Visto bueno del docente',
+	visitPending: 'Pendiente de visto bueno',
+	visitRowLimit: 'Se alcanzó el máximo de 64 intervenciones por visita.',
+	visitRowIncomplete: 'Completá diente y tratamiento en cada intervención, o quitá la fila incompleta.',
+	visitRowEmpty: 'Agregá al menos una intervención con diente y tratamiento.',
+	dischargeLoadFailed: 'No se pudo cargar el alta. Recargá la página para intentarlo de nuevo.',
+	dischargeEmpty: 'Todavía no hay alta registrada.',
+	noReturn: 'Sin retorno programado',
+	sameDay: 'Retorno el mismo día',
 };
 const SAVE_COPY = { denied: COPY.saveDenied, rejected: COPY.saveRejected, conflict: COPY.saveConflict, uncertain: COPY.saveUncertain };
+const ID_PATTERN = /^[1-9]\d{0,18}$/;
 
 const id = Astro.params.id ?? '';
 const assignmentParams = Astro.url.searchParams.getAll('assignment_id');
@@ -61,6 +76,15 @@ if (reportResultData?.success && reportResultData.draft_id === id && /^[1-9]\d{0
 const reportFailure = reportResultData?.success === false ? reportResultData : undefined;
 let reportError = reportFailure ? ({ denied: COPY.reportDenied, rejected: COPY.reportRejected, conflict: COPY.reportConflict, uncertain: COPY.reportUncertain }[reportFailure.outcome] ?? COPY.reportUncertain) : '';
 if (reportResult?.error) reportError = isInputError(reportResult.error) ? COPY.reportRejected : COPY.reportUncertain;
+// A visit save returns to this page as PRG; the attendance action result carries no draft id, so the validated route id is used.
+const visitResult = Astro.getActionResult(actions.createEndodonticsAttendance);
+const visitData = visitResult?.data;
+if (visitData?.success && ID_PATTERN.test(visitData.id) && ID_PATTERN.test(id) && ID_PATTERN.test(assignmentId)) {
+	return Astro.redirect(`/endodontics-drafts/${encodeURIComponent(id)}?${new URLSearchParams({ assignment_id: assignmentId, visit_saved: visitData.id })}`);
+}
+const visitFailure = visitData?.success === false ? visitData : undefined;
+let visitError = visitFailure?.error ?? '';
+if (visitResult?.error) visitError = COPY.visitUncertain;
 
 // The authorized snapshot is the only source of draft content; a read failure never exposes partial content.
 let snapshot: Awaited<ReturnType<typeof loadEndodonticsStudentSnapshot>>;
@@ -81,8 +105,11 @@ const editHint = visible?.lock === 'closed' ? COPY.closed : COPY.readOnly;
 const unsaved = visible && saveFailure?.submitted ? saveFailure.submitted : undefined;
 const saved = Astro.url.searchParams.get('saved') === '1';
 const unchanged = Astro.url.searchParams.get('unchanged') === '1';
-const saveHref = actions.saveEndodonticsDraft.toString();
-const reportSaveHref = actions.saveEndodonticsTreatmentReport.toString();
+// A query-only action URL replaces the page query on submit; carry assignment_id so the POST render and its redirect keep the context.
+const actionContext: Record<string, string> = ID_PATTERN.test(assignmentId) ? { assignment_id: assignmentId } : {};
+const saveHref = actionHrefWithContext(actions.saveEndodonticsDraft.toString(), actionContext, Astro.url.href);
+const reportSaveHref = actionHrefWithContext(actions.saveEndodonticsTreatmentReport.toString(), actionContext, Astro.url.href);
+const visitSaveHref = actionHrefWithContext(actions.createEndodonticsAttendance.toString(), actionContext, Astro.url.href);
 let treatmentReport: Awaited<ReturnType<typeof getEndodonticsTreatmentReport>> = null;
 let treatmentReportUnavailable = false;
 if (visible) {
@@ -99,6 +126,40 @@ const reportSaved = treatmentReport !== null && !reportError
 	&& treatmentReport.version === Astro.url.searchParams.get('report_saved');
 const canEditTreatmentReport = !!canEdit && !treatmentReportUnavailable && treatmentReport?.status !== 'closed'
 	&& reportFailure?.outcome !== 'conflict' && reportFailure?.outcome !== 'uncertain';
+
+// Visits are read after the report, and only when the report exists: an attendance 404 means "no report or not visible", never an empty list.
+let visits: Awaited<ReturnType<typeof listEndodonticsTreatmentAttendance>> = [];
+let visitsUnavailable = false;
+if (visible && treatmentReport && !treatmentReportUnavailable) {
+	try {
+		visits = await listEndodonticsTreatmentAttendance(id, Astro.cookies);
+	} catch (error) {
+		if ((error instanceof ApiError && error.status === 401) || !Astro.cookies.get('session')?.value) return Astro.redirect(loginRedirect);
+		visitsUnavailable = true;
+	}
+}
+// The visit form is offered only while the report is a draft, and only after outcomes that do not need a reload to resolve.
+const canAddVisit = !!canEdit && !treatmentReportUnavailable && treatmentReport?.status === 'draft'
+	&& (!visitFailure || visitFailure.outcome === 'input' || visitFailure.outcome === 'rejected');
+const visitSavedId = Astro.url.searchParams.get('visit_saved') ?? '';
+const visitSaved = !visitsUnavailable && visitSavedId !== '' && visits.some((visit) => visit.id === visitSavedId);
+// Session count is the effective value once a visit exists; it is shown read-only and never sent back by the report form.
+const sessionCountReadOnly = !visitsUnavailable && visits.length > 0 ? ['session_count'] : [];
+
+// Discharge is recorded by the teacher only after the report is closed, so it is read only for a closed report.
+let discharge: Awaited<ReturnType<typeof getEndodonticsTreatmentDischarge>> = null;
+let dischargeUnavailable = false;
+if (visible && treatmentReport?.status === 'closed' && !treatmentReportUnavailable) {
+	try {
+		discharge = await getEndodonticsTreatmentDischarge(id, Astro.cookies);
+	} catch (error) {
+		if ((error instanceof ApiError && error.status === 401) || !Astro.cookies.get('session')?.value) return Astro.redirect(loginRedirect);
+		dischargeUnavailable = true;
+	}
+}
+const formatDay = (value: string): string => new Date(value).toLocaleDateString('es-AR', { timeZone: 'UTC', dateStyle: 'long' });
+const formatInstant = (value: string): string => new Date(value).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', dateStyle: 'short', timeStyle: 'short' });
+const dayCountCopy = (days: number): string => days === 0 ? COPY.sameDay : days === 1 ? '1 día entre el alta y el retorno' : `${days} días entre el alta y el retorno`;
 ---
 <Layout>
 	<main class="clinical-page" aria-labelledby="title">
@@ -141,7 +202,7 @@ const canEditTreatmentReport = !!canEdit && !treatmentReportUnavailable && treat
 						<input type="hidden" name="assignment_id" value={assignmentId} />
 						<input type="hidden" name="expected_version" value={draft.version} />
 						<input type="hidden" name="expected_report_version" value={treatmentReport.version} />
-						<EndodonticsTreatmentReportFields content={treatmentReport.content} editable={true} />
+						<EndodonticsTreatmentReportFields content={treatmentReport.content} editable={true} readOnlyPaths={sessionCountReadOnly} />
 						<button id="endodontics-report-save" class="button" type="submit" disabled>Guardar informe de tratamiento</button>
 					</form> : <EndodonticsTreatmentReportFields content={treatmentReport.content} editable={false} />}
 				</> : canEditTreatmentReport ? <>
@@ -156,6 +217,45 @@ const canEditTreatmentReport = !!canEdit && !treatmentReportUnavailable && treat
 					</form>
 				</> : <p>Todavía no se guardó un informe de tratamiento.</p>}
 			</section>
+			{treatmentReport && !treatmentReportUnavailable && <section aria-labelledby="visits-title">
+				<h2 id="visits-title">Visitas</h2>
+				{visitSaved && <p class="success" role="status">{COPY.visitSaved}</p>}
+				{visitError && <p class="notice error" role="alert">{visitError}</p>}
+				{visitsUnavailable ? <p class="notice error" role="alert">{COPY.visitsLoadFailed}</p>
+				: visits.length === 0 ? <p>{COPY.visitsEmpty}</p>
+				: <ol class="visit-list">{visits.map((visit) => <li class="visit-item">
+					<h3>Visita del {formatDay(visit.session_date)}</h3>
+					<ul>{visit.interventions.map((intervention) => <li>Diente {intervention.tooth}: {intervention.treatment}</li>)}</ul>
+					<p class="visit-approval">{visit.teacher_approval ? `${COPY.visitApproved} · ${formatInstant(visit.teacher_approval.approved_at)}` : COPY.visitPending}</p>
+				</li>)}</ol>}
+				{canAddVisit && <form id="endodontics-visit-form" method="POST" action={visitSaveHref} data-error-incomplete={COPY.visitRowIncomplete} data-error-empty={COPY.visitRowEmpty}>
+					<input type="hidden" name="id" value={draft.id} />
+					<input type="hidden" name="assignment_id" value={assignmentId} />
+					<p><label for="visit-session-date">Fecha de la visita</label></p>
+					<input id="visit-session-date" type="date" name="session_date" required />
+					<div data-intervention-rows>
+						<div class="visit-row" data-visit-row>
+							<label>Diente <input type="text" name="interventions.0.tooth" data-field="tooth" /></label>
+							<label>Tratamiento <input type="text" name="interventions.0.treatment" data-field="treatment" /></label>
+							<button type="button" data-remove-visit-row hidden>Quitar intervención</button>
+						</div>
+					</div>
+					<button type="button" data-add-visit-row hidden>Agregar intervención</button>
+					<p data-visit-row-limit hidden role="status">{COPY.visitRowLimit}</p>
+					<p data-visit-row-error hidden role="alert"></p>
+					<button id="endodontics-visit-save" class="button" type="submit">Registrar visita</button>
+				</form>}
+			</section>}
+			{treatmentReport?.status === 'closed' && !treatmentReportUnavailable && <section aria-labelledby="discharge-title">
+				<h2 id="discharge-title">Alta</h2>
+				{dischargeUnavailable ? <p class="notice error" role="alert">{COPY.dischargeLoadFailed}</p>
+				: discharge === null ? <p>{COPY.dischargeEmpty}</p>
+				: <dl class="discharge-summary">
+					<div><dt>Fecha del alta</dt><dd>{formatDay(discharge.discharge_date)}</dd></div>
+					<div><dt>Retorno</dt><dd>{discharge.return_date === null ? COPY.noReturn : formatDay(discharge.return_date)}</dd></div>
+					{discharge.days_until_return !== null && <div><dt>Intervalo</dt><dd>{dayCountCopy(discharge.days_until_return)}</dd></div>}
+				</dl>}
+			</section>}
 		</>}
 	</main>
 	<script>
@@ -174,6 +274,71 @@ const canEditTreatmentReport = !!canEdit && !treatmentReportUnavailable && treat
 			}
 		});
 	</script>
+	<script>
+		// Intervention rows: the server renders one row, and this script reveals the row controls. Without it the single row still submits.
+		const visitForm = document.querySelector<HTMLFormElement>('#endodontics-visit-form');
+		const MAX_ROWS = 64;
+		const rowsHost = visitForm?.querySelector<HTMLElement>('[data-intervention-rows]');
+		const addButton = visitForm?.querySelector<HTMLButtonElement>('[data-add-visit-row]');
+		const limitNotice = visitForm?.querySelector<HTMLElement>('[data-visit-row-limit]');
+		const rowError = visitForm?.querySelector<HTMLElement>('[data-visit-row-error]');
+		const submitButton = visitForm?.querySelector<HTMLButtonElement>('#endodontics-visit-save');
+		if (visitForm && rowsHost && addButton && limitNotice && rowError && submitButton) {
+			let nextIndex = rowsHost.querySelectorAll('[data-visit-row]').length;
+			const rows = () => [...rowsHost.querySelectorAll<HTMLElement>('[data-visit-row]')];
+			const sync = () => {
+				const count = rows().length;
+				addButton.disabled = count >= MAX_ROWS;
+				limitNotice.hidden = count < MAX_ROWS;
+				for (const row of rows()) {
+					const remove = row.querySelector<HTMLButtonElement>('[data-remove-visit-row]');
+					if (remove) remove.disabled = count <= 1;
+				}
+			};
+			addButton.hidden = false;
+			for (const remove of rowsHost.querySelectorAll<HTMLButtonElement>('[data-remove-visit-row]')) remove.hidden = false;
+			sync();
+			addButton.addEventListener('click', () => {
+				const current = rows();
+				if (current.length >= MAX_ROWS || current.length === 0) return;
+				const row = current[0].cloneNode(true) as HTMLElement;
+				const index = nextIndex++;
+				for (const input of row.querySelectorAll<HTMLInputElement>('input[data-field]')) {
+					input.value = '';
+					input.name = `interventions.${index}.${input.dataset.field}`;
+				}
+				rowsHost.append(row);
+				for (const remove of row.querySelectorAll<HTMLButtonElement>('[data-remove-visit-row]')) remove.hidden = false;
+				sync();
+			});
+			rowsHost.addEventListener('click', (event) => {
+				const target = event.target instanceof HTMLElement ? event.target.closest<HTMLButtonElement>('[data-remove-visit-row]') : null;
+				if (!target || rows().length <= 1) return;
+				target.closest('[data-visit-row]')?.remove();
+				sync();
+			});
+			// A half-filled row is rejected before any request; blank rows are ignored by the server and need no check here.
+			visitForm.addEventListener('submit', (event) => {
+				if (visitForm.dataset.submitting === 'true') {
+					event.preventDefault();
+					return;
+				}
+				const filled = rows().map((row) => [...row.querySelectorAll<HTMLInputElement>('input[data-field]')].map((input) => input.value.trim()));
+				const incomplete = filled.some(([tooth, treatment]) => (tooth === '') !== (treatment === ''));
+				const usable = filled.some(([tooth, treatment]) => tooth !== '' && treatment !== '');
+				if (incomplete || !usable) {
+					event.preventDefault();
+					rowError.textContent = incomplete ? visitForm.dataset.errorIncomplete ?? '' : visitForm.dataset.errorEmpty ?? '';
+					rowError.hidden = false;
+					return;
+				}
+				rowError.hidden = true;
+				visitForm.dataset.submitting = 'true';
+				submitButton.disabled = true;
+				submitButton.textContent = 'Registrando…';
+			});
+		}
+	</script>
 </Layout>
 
 <style>
@@ -184,4 +349,13 @@ const canEditTreatmentReport = !!canEdit && !treatmentReportUnavailable && treat
 	.success { border-color: var(--sage); background: var(--sage-soft); }
 	.button { padding: 0.7rem 0.95rem; border: 1px solid var(--rust-deep); border-radius: 0.4rem; background: var(--rust); color: white; font: inherit; font-weight: 700; cursor: pointer; }
 	.button:disabled { opacity: 0.65; cursor: not-allowed; }
+	.visit-list { padding-left: 1.25rem; }
+	.visit-item { margin: 0.75rem 0; }
+	.visit-item h3 { margin: 0 0 0.35rem; font-size: 1rem; }
+	.visit-approval { margin: 0.35rem 0 0; font-weight: 600; }
+	.visit-row { display: flex; flex-wrap: wrap; align-items: end; gap: 0.6rem; margin: 0.5rem 0; }
+	.visit-row label { display: grid; gap: 0.25rem; }
+	.discharge-summary div { margin: 0.35rem 0; }
+	.discharge-summary dt { font-weight: 700; }
+	.discharge-summary dd { margin: 0; }
 </style>

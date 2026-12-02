@@ -61,6 +61,7 @@ function newState(overrides = {}) {
  return {
   draft: draftFixture(), drafts: [draftFixture()], contexts: [{ subject_id: ids.subject, academic_group_id: ids.group }],
   draftStatus: 0, contextStatus: 0, listStatus: 0, report: reportFixture(), reportStatus: 0,
+  visits: [], attendanceStatus: 0, discharge: null, dischargeStatus: 0,
   calls: [], ...overrides,
  };
 }
@@ -77,6 +78,13 @@ function backend(state) {
   if (method === 'GET' && pathname === `/endodontics-drafts/${DRAFT_ID}/treatment-report`) {
    if (state.reportStatus === 404) return json({ error: { code: 'NOT_FOUND', message: 'endodontics treatment report was not found' } }, 404);
    return state.reportStatus ? failure(state.reportStatus) : json(state.report);
+  }
+  if (method === 'GET' && pathname === `/endodontics-drafts/${DRAFT_ID}/treatment-report/attendance`) {
+   return state.attendanceStatus ? failure(state.attendanceStatus) : json({ items: state.visits });
+  }
+  if (method === 'GET' && pathname === `/endodontics-drafts/${DRAFT_ID}/treatment-report/discharge`) {
+   if (state.dischargeStatus) return failure(state.dischargeStatus);
+   return state.discharge === null ? json({ error: { code: 'NOT_FOUND', message: 'endodontics treatment discharge was not found' } }, 404) : json(state.discharge);
   }
   throw new Error(`Unexpected ${method} ${pathname}`);
  };
@@ -114,8 +122,9 @@ async function world(state) {
  const api = await importModule('src/pods/endodontics-draft/api.ts');
  const editorContent = await importModule('src/pods/endodontics-draft/editor-content.ts');
  const editorForm = await importModule('src/pods/endodontics-draft/editor-form.ts');
+ const visits = await importModule('src/pods/endodontics-draft/teacher-visits.ts');
  return {
-  state, api, editorForm, ApiError: apiClient.ApiError, isTokenValid: jwt.isTokenValid, decodeJwt: jwt.decodeJwt,
+  state, api, editorForm, visits, ApiError: apiClient.ApiError, isTokenValid: jwt.isTokenValid, decodeJwt: jwt.decodeJwt,
   descriptors: editorContent.createEndodonticsEditorFieldDescriptors(),
   loadTeacherDetail: async (...args) => (await importModule('src/pods/endodontics-draft/teacher-detail.ts')).loadEndodonticsTeacherDetail(...args),
   component: null,
@@ -163,20 +172,24 @@ async function renderFields(w, props) {
 }
 
 /** Render the real detail page; a redirect is returned as its location, every other response as HTML. */
-async function renderDetail(w, { token = teacherToken(), url = `/teacher-clinical/endodontics/${DRAFT_ID}`, actionResult } = {}) {
+async function renderDetail(w, { token = teacherToken(), url = `/teacher-clinical/endodontics/${DRAFT_ID}`, actionResult, approveResult, dischargeResult } = {}) {
+ // One action-result slot per action, keyed by the action name the page reads with getActionResult.
+ const results = { closeEndodonticsTreatmentReport: actionResult, approveEndodonticsAttendance: approveResult, createEndodonticsDischarge: dischargeResult };
+ const actions = Object.fromEntries(Object.keys(results).map((name) => [name, { name, toString: () => `/_actions/${name}` }]));
  const pageUrl = new URL(url, 'https://fixture.invalid');
  const Astro = {
   params: { id: DRAFT_ID }, url: pageUrl,
   cookies: { get: (name) => (name === 'session' && token ? { value: token } : undefined), set() {}, delete() {} },
-  request: new Request(pageUrl), response: { headers: new Headers() }, redirect: (location) => `REDIRECT:${location}`, getActionResult: () => actionResult,
+  request: new Request(pageUrl), response: { headers: new Headers() }, redirect: (location) => `REDIRECT:${location}`, getActionResult: (action) => results[action.name],
  };
  const page = await compileAstro(detailPagePath, {
   ...runtime, Layout: null, ApiError: w.ApiError, isTokenValid: w.isTokenValid, decodeJwt: w.decodeJwt,
-  actions: { closeEndodonticsTreatmentReport: { toString: () => '/_actions/closeEndodonticsTreatmentReport' } },
+  actions,
   teacherGrant: (cookies, grant) => { const actor = w.decodeJwt(cookies.get('session')?.value ?? ''); return ['teacher', 'docente'].includes(String(actor?.role).toLowerCase()) && actor?.permissions?.includes(grant); },
   actionHrefWithContext: (action, params) => `${action}?${new URLSearchParams(params)}`,
   EndodonticsDiagnosticFields: (_astro, props) => renderFields(w, props),
   EndodonticsTreatmentReportFields: (_astro, props) => { assert.equal(props.editable, false, 'teacher report renderer is read-only'); return `<div class="report-fixture">${esc(props.content.diagnosis ?? '')} ${esc(props.content.treatment_plan ?? '')}</div>`; },
+  ...w.visits,
   loadEndodonticsTeacherDetail: (...args) => { w.state.detailLoads = (w.state.detailLoads ?? 0) + 1; return w.loadTeacherDetail(...args); },
  });
  const output = await html(page({ createAstro: () => Astro }, {}, {}));
@@ -449,4 +462,224 @@ test('an existing Oral Surgery teacher section renders the same with or without 
 test('a 401 from the Endodontics reads redirects to login', async () => {
  const page = await renderList(await world(newState({ contextStatus: 401 })));
  assert.ok(page.redirect?.startsWith(LOGIN_PREFIX), 'redirect to login');
+});
+
+// T3 teacher flow: per-visit approval and discharge after close. Visits and discharge are read through the real pods against the
+// same synthetic backend. Every approval or discharge write is a form post to its action, never a request from the page.
+
+const VISIT_ID = '41';
+const PENDING_VISIT_ID = '42';
+const APPROVED_AT = '2026-11-05T14:30:00.000Z';
+const approvalFixture = { approved_by: ids.teacher, approved_at: APPROVED_AT, teacher_habilitation_id: ids.habilitation };
+const visitFixture = (overrides = {}) => ({ id: VISIT_ID, draft_id: DRAFT_ID, session_date: '2026-11-03', interventions: [{ tooth: '36', treatment: 'Pulpectomía' }], teacher_approval: null, ...overrides });
+const APPROVED_VISIT = visitFixture({ teacher_approval: approvalFixture });
+const PENDING_VISIT = visitFixture({ id: PENDING_VISIT_ID, session_date: '2026-11-04', interventions: [{ tooth: '46', treatment: 'Obturación' }] });
+const CLOSED_REPORT = reportFixture({ status: 'closed', closed_by: ids.teacher, closed_at: later, teacher_habilitation_id: ids.habilitation });
+const dischargeFixture = (overrides = {}) => ({ draft_id: DRAFT_ID, discharge_date: '2026-11-20', return_date: '2026-12-20', created_by: ids.teacher, created_at: later, teacher_habilitation_id: ids.habilitation, days_until_return: 30, ...overrides });
+const READ = 'endodontics-drafts:read';
+const CLOSE = 'endodontics-treatment-reports:close';
+const grantedTeacher = () => teacherToken({ permissions: [READ, CLOSE] });
+const approveForms = (html) => [...html.matchAll(/<form method="POST" action="\/_actions\/approveEndodonticsAttendance"[^>]*>([\s\S]*?)<\/form>/g)].map((match) => match[1]);
+const dischargeForm = (html) => html.match(/<form method="POST" action="\/_actions\/createEndodonticsDischarge"[^>]*>([\s\S]*?)<\/form>/)?.[1];
+const approvedAtLabel = (value) => new Date(value).toLocaleString('es-AR', { dateStyle: 'medium', timeStyle: 'short' });
+const onlyGets = (state) => state.calls.every((call) => call.startsWith('GET '));
+
+test('the visit section is absent when the report does not exist, and attendance is not requested', async () => {
+ const state = newState({ reportStatus: 404, visits: [APPROVED_VISIT] });
+ const page = await renderDetail(await world(state));
+ assert.equal(page.html.includes('id="visits-title"'), false);
+ assert.equal(state.calls.some((call) => call.includes('/attendance')), false);
+});
+
+test('each visit shows its date, interventions and approval state in Spanish', async () => {
+ const page = await renderDetail(await world(newState({ visits: [APPROVED_VISIT, PENDING_VISIT] })));
+ assert.match(page.html, /id="visits-title"/);
+ for (const text of ['2026-11-03', '2026-11-04', 'Pulpectomía', 'Obturación']) assert.ok(page.html.includes(text), text);
+ assert.ok(page.html.includes('Visto bueno'), 'approved visit state');
+ assert.ok(page.html.includes(approvedAtLabel(APPROVED_AT)), 'approved_at is formatted with Date in es-AR');
+ assert.ok(page.html.includes('Pendiente de visto bueno'), 'pending visit state');
+});
+
+test('an empty visit list is shown as empty, and a failed visit load, including an exact 404, stays in its section', async () => {
+ const empty = await renderDetail(await world(newState({ visits: [] })));
+ assert.ok(empty.html.includes('Todavía no hay visitas registradas.'));
+ for (const status of [500, 404]) {
+  const page = await renderDetail(await world(newState({ attendanceStatus: status, visits: [APPROVED_VISIT] })));
+  assert.equal(page.redirect, undefined, `${status}: no redirect`);
+  assert.match(page.html, /No se pudieron cargar las visitas/, `${status}: section error`);
+  assert.equal(page.html.includes('Pulpectomía'), false, `${status}: no visit content`);
+  assert.ok(page.html.includes(reportContent.diagnosis), `${status}: the report stays visible`);
+ }
+});
+
+test('pending visits after a closed report show no approval control', async () => {
+ const page = await renderDetail(await world(newState({ report: CLOSED_REPORT, visits: [PENDING_VISIT] })), { token: grantedTeacher() });
+ assert.ok(page.html.includes('Pendiente (informe cerrado)'));
+ assert.equal(page.html.includes('Pendiente de visto bueno'), false);
+ assert.equal(approveForms(page.html).length, 0);
+});
+
+test('an approve form appears per pending visit only for an exact teacher with the close grant on a draft report', async () => {
+ const state = newState({ visits: [APPROVED_VISIT, PENDING_VISIT] });
+ const page = await renderDetail(await world(state), { token: grantedTeacher() });
+ const forms = approveForms(page.html);
+ assert.equal(forms.length, 1, 'only the pending visit has a form');
+ assert.match(forms[0], new RegExp(`<input type="hidden" name="id" value="${DRAFT_ID}"`));
+ assert.match(forms[0], new RegExp(`<input type="hidden" name="attendance_id" value="${PENDING_VISIT_ID}"`));
+ assert.match(forms[0], /irreversible/, 'the approval is stated as irreversible');
+ assert.match(forms[0], /no se puede deshacer/);
+ assert.ok(onlyGets(state), 'the page never posts by itself');
+});
+
+test('approve forms are withheld from docentes, admins, teachers without the grant, and closed reports', async () => {
+ for (const [name, token, report] of [
+  ['docente with the grant', teacherToken({ role: 'docente', permissions: [READ, CLOSE] }), reportFixture()],
+  ['admin with the grant', teacherToken({ role: 'admin', permissions: [READ, CLOSE] }), reportFixture()],
+  ['teacher without the grant', teacherToken({ permissions: [READ] }), reportFixture()],
+  ['closed report', grantedTeacher(), CLOSED_REPORT],
+ ]) {
+  const page = await renderDetail(await world(newState({ report, visits: [PENDING_VISIT] })), { token });
+  assert.equal(approveForms(page.html).length, 0, name);
+ }
+});
+
+test('the approved notice shows only when that visit appears approved in the fresh list', async () => {
+ const at = (query) => `/teacher-clinical/endodontics/${DRAFT_ID}?${query}`;
+ const shown = await renderDetail(await world(newState({ visits: [APPROVED_VISIT, PENDING_VISIT] })), { url: at(`approved=${VISIT_ID}`) });
+ assert.ok(shown.html.includes('Visto bueno registrado'), 'notice for an approved visit');
+ for (const [name, url, visits, attendanceStatus] of [
+  ['visit still pending', at(`approved=${PENDING_VISIT_ID}`), [APPROVED_VISIT, PENDING_VISIT], 0],
+  ['unknown visit', at('approved=99'), [APPROVED_VISIT], 0],
+  ['malformed id', at('approved=abc'), [APPROVED_VISIT], 0],
+  ['no parameter', at(''), [APPROVED_VISIT], 0],
+  ['visit list failed', at(`approved=${VISIT_ID}`), [APPROVED_VISIT], 500],
+ ]) {
+  const page = await renderDetail(await world(newState({ visits, attendanceStatus })), { url });
+  assert.equal(page.html.includes('Visto bueno registrado'), false, name);
+ }
+});
+
+test('approve failures show fixed copy for each outcome and never backend text', async () => {
+ const copies = {
+  approved: /Esta visita ya tiene visto bueno/,
+  changed: /cambió o se cerró mientras aprobabas/,
+  locked: /ya no está en borrador/,
+  denied: /No tenés permiso para dar el visto bueno/,
+  rejected: /No se pudo registrar el visto bueno/,
+  uncertain: /No se pudo confirmar el visto bueno/,
+  input: /no se envió nada/,
+ };
+ for (const [outcome, copy] of Object.entries(copies)) {
+  const page = await renderDetail(await world(newState({ visits: [PENDING_VISIT] })), { token: grantedTeacher(), approveResult: { data: { success: false, outcome, error: 'private backend payload' } } });
+  assert.match(page.html, copy, outcome);
+  assert.equal(page.html.includes('private backend payload'), false, `${outcome}: backend text hidden`);
+ }
+ const validation = await renderDetail(await world(newState({ visits: [PENDING_VISIT] })), { token: grantedTeacher(), approveResult: { error: { code: 'BAD_REQUEST', message: 'private backend payload' } } });
+ assert.match(validation.html, /no se envió nada/);
+ assert.equal(validation.html.includes('private backend payload'), false);
+});
+
+test('an approve success redirects to the same route with the approved attendance id, before any reload', async () => {
+ const w = await world(newState({ visits: [PENDING_VISIT] }));
+ const page = await renderDetail(w, { token: grantedTeacher(), approveResult: { data: { success: true, id: PENDING_VISIT_ID } } });
+ assert.equal(page.redirect, `/teacher-clinical/endodontics/${DRAFT_ID}?approved=${PENDING_VISIT_ID}`);
+ assert.equal(w.state.calls.length, 0);
+});
+
+test('the close form keeps its conditions when pending visits have approval forms', async () => {
+ const withForms = await renderDetail(await world(newState({ visits: [PENDING_VISIT] })), { token: grantedTeacher() });
+ assert.match(withForms.html, /<form method="POST" action="\/_actions\/closeEndodonticsTreatmentReport"/);
+ assert.equal(approveForms(withForms.html).length, 1);
+ const docente = await renderDetail(await world(newState({ visits: [PENDING_VISIT] })), { token: teacherToken({ role: 'docente', permissions: [READ, CLOSE] }) });
+ assert.equal(docente.html.includes('/_actions/closeEndodonticsTreatmentReport'), false);
+ assert.equal(approveForms(docente.html).length, 0);
+});
+
+test('a discharge section is absent while the report is a draft, and no discharge is requested', async () => {
+ const state = newState();
+ const page = await renderDetail(await world(state), { token: grantedTeacher() });
+ assert.equal(page.html.includes('id="discharge-title"'), false);
+ assert.equal(state.calls.some((call) => call.includes('/discharge')), false);
+});
+
+test('a discharge load failure is isolated to the discharge section', async () => {
+ const state = newState({ report: CLOSED_REPORT, dischargeStatus: 500, visits: [APPROVED_VISIT] });
+ const page = await renderDetail(await world(state), { token: grantedTeacher() });
+ assert.match(page.html, /No se pudo verificar el alta/);
+ assert.equal(dischargeForm(page.html), undefined, 'no discharge form when the read failed');
+ assert.ok(page.html.includes(MARKER), 'the draft stays visible');
+ assert.ok(page.html.includes('Visto bueno'), 'the visit list stays visible');
+ assert.ok(page.html.includes('Informe de tratamiento cerrado'), 'the closed report stays visible');
+});
+
+test('a present discharge shows its dates and the return copy for each days_until_return variant, read-only', async () => {
+ for (const [name, overrides, copy] of [
+  ['no planned return', { return_date: null, days_until_return: null }, /Sin retorno programado/],
+  ['same day', { return_date: '2026-11-20', days_until_return: 0 }, /El retorno es el mismo día del alta\./],
+  ['one day', { return_date: '2026-11-21', days_until_return: 1 }, /Retorno a 1 día del alta\./],
+  ['N days', { return_date: '2026-12-20', days_until_return: 30 }, /Retorno a 30 días del alta\./],
+ ]) {
+  const page = await renderDetail(await world(newState({ report: CLOSED_REPORT, discharge: dischargeFixture(overrides) })), { token: grantedTeacher() });
+  assert.ok(page.html.includes('2026-11-20'), `${name}: discharge date`);
+  assert.match(page.html, copy, name);
+  assert.equal(dischargeForm(page.html), undefined, `${name}: a present discharge is never editable`);
+ }
+});
+
+test('the discharge form appears only for a closed report with no discharge, an exact teacher and the close grant', async () => {
+ const state = newState({ report: CLOSED_REPORT });
+ const page = await renderDetail(await world(state), { token: grantedTeacher() });
+ const form = dischargeForm(page.html);
+ assert.ok(form, 'the form is rendered');
+ assert.match(form, /<input type="hidden" name="id" value="8"/);
+ assert.match(form, /<input type="date" name="discharge_date"[^>]*required/);
+ assert.match(form, /<input type="date" name="return_date"/);
+ assert.equal(/name="return_date"[^>]*required/.test(form), false, 'the return date is optional');
+ assert.match(form, /único registro irreversible/, 'one irreversible registration');
+ assert.match(form, /no puede ser anterior/, 'the return cannot precede the discharge');
+ assert.ok(onlyGets(state), 'the page never posts by itself');
+ for (const [name, token] of [
+  ['docente with the grant', teacherToken({ role: 'docente', permissions: [READ, CLOSE] })],
+  ['teacher without the grant', teacherToken({ permissions: [READ] })],
+ ]) {
+  const restricted = await renderDetail(await world(newState({ report: CLOSED_REPORT })), { token });
+  assert.equal(dischargeForm(restricted.html), undefined, name);
+  assert.ok(restricted.html.includes('Todavía no hay alta registrada.'), `${name}: read-only empty copy`);
+ }
+});
+
+test('discharge failures show fixed copy for each outcome and never backend text', async () => {
+ const copies = {
+  exists: /Ya existe un alta para este informe/,
+  locked: /solo se puede registrar cuando el informe está cerrado/,
+  changed: /cambió mientras registrabas el alta/,
+  denied: /No tenés permiso para registrar el alta/,
+  rejected: /No se pudo registrar el alta/,
+  uncertain: /No se pudo confirmar el alta/,
+  input: /No se envió nada\./,
+ };
+ for (const [outcome, copy] of Object.entries(copies)) {
+  const page = await renderDetail(await world(newState({ report: CLOSED_REPORT })), { token: grantedTeacher(), dischargeResult: { data: { success: false, outcome, error: 'private backend payload' } } });
+  assert.match(page.html, copy, outcome);
+  assert.equal(page.html.includes('private backend payload'), false, `${outcome}: backend text hidden`);
+ }
+});
+
+test('the discharge notice shows only when the discharge loads after a save', async () => {
+ const at = `/teacher-clinical/endodontics/${DRAFT_ID}?discharge_saved=1`;
+ const saved = await renderDetail(await world(newState({ report: CLOSED_REPORT, discharge: dischargeFixture() })), { url: at, token: grantedTeacher() });
+ assert.ok(saved.html.includes('Alta registrada.'), 'notice once the discharge loads');
+ const notLoaded = await renderDetail(await world(newState({ report: CLOSED_REPORT, discharge: null })), { url: at, token: grantedTeacher() });
+ assert.equal(notLoaded.html.includes('Alta registrada.'), false, 'no notice when it does not load');
+ const failed = await renderDetail(await world(newState({ report: CLOSED_REPORT, dischargeStatus: 500 })), { url: at, token: grantedTeacher() });
+ assert.equal(failed.html.includes('Alta registrada.'), false, 'no notice on a failed read');
+ const noParameter = await renderDetail(await world(newState({ report: CLOSED_REPORT, discharge: dischargeFixture() })), { token: grantedTeacher() });
+ assert.equal(noParameter.html.includes('Alta registrada.'), false, 'no notice without the marker');
+});
+
+test('a discharge success redirects with discharge_saved=1 before any reload', async () => {
+ const w = await world(newState({ report: CLOSED_REPORT }));
+ const page = await renderDetail(w, { token: grantedTeacher(), dischargeResult: { data: { success: true, id: DRAFT_ID } } });
+ assert.equal(page.redirect, `/teacher-clinical/endodontics/${DRAFT_ID}?discharge_saved=1`);
+ assert.equal(w.state.calls.length, 0);
 });
