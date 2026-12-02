@@ -5,8 +5,10 @@ import { readTreatmentReportValue } from '../../pods/endodontics-draft/treatment
 interface Props {
  content: Record<string, unknown>;
  editable: boolean;
+ readOnlyPaths?: string[];
 }
-const { content, editable } = Astro.props;
+// Editable-mode paths shown as read-only text (no input, no name, no clear button). Honoured for the general-group fields (e.g. session_count); empty by default, so existing callers are unchanged.
+const { content, editable, readOnlyPaths = [] } = Astro.props;
 const fields = createEndodonticsTreatmentReportFieldDescriptors();
 const read = (path: string): unknown => readTreatmentReportValue(content, path);
 const present = (path: string): boolean => read(path) !== undefined;
@@ -54,7 +56,10 @@ const readonlyCanalRows = (field: TreatmentReportField) => rowsFor(field).map((i
   <section class="report-group">
    <h3>Información general</h3>
    <div class="report-grid">
-    {fields.filter((field) => field.group === 'general' || (field.kind === 'text' && !field.group)).map((field) => <div class="report-control">
+    {fields.filter((field) => field.group === 'general' || (field.kind === 'text' && !field.group)).map((field) => readOnlyPaths.includes(field.path) ? <div class="report-control readonly-value" data-readonly-path={field.path}>
+     <span class="readonly-label">{field.label}</span>
+     <span class="readonly-text">{display(read(field.path)) || 'Sin valor registrado'}</span>
+    </div> : <div class="report-control">
      <label for={fieldId(field.path)}>{field.label}</label>
      {field.kind === 'integer' ? <div class="nullable-control">
       <input id={fieldId(field.path)} type="number" min={field.min} max={field.max} step="1" name={field.path} value={display(read(field.path))} {...controlAttrs(field.path, read(field.path), field.nullable)} />
@@ -218,6 +223,8 @@ const readonlyCanalRows = (field: TreatmentReportField) => rowsFor(field).map((i
  .report-group, .report-checklist, .readonly-group { margin: 1rem 0; padding: 1rem; border: 1px solid #cbd5e1; border-radius: .5rem; }
  .report-group h3, .readonly-group h3 { margin: 0 0 .75rem; font-size: 1.1rem; }
  .report-grid, .canal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .85rem; }
+ .readonly-value { display: grid; gap: .25rem; }
+ .readonly-value .readonly-label { font-weight: 600; }
  .report-control label, .repeatable-row label { display: block; font-weight: 600; margin-bottom: .3rem; }
  input[type="text"], input[type="number"], textarea, select { box-sizing: border-box; max-width: 100%; width: 100%; padding: .55rem; font: inherit; }
  .nullable-control { display: flex; align-items: start; gap: .5rem; }
