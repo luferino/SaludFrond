@@ -33,7 +33,7 @@ async function render(path, options = {}) {
  const clinicalCalls = [];
  const Astro = { props: options.props ?? {}, params: { id }, cookies: {}, url: new URL(`https://fixture.invalid/${path.includes('[id]') ? `teacher-clinical/${id}` : 'teacher-clinical'}?${options.query ?? query}`), request: new Request('https://fixture.invalid'), getActionResult: (action) => options.results?.[action] ?? (action === 'record' ? options.result : undefined), response: { headers: new Headers() }, redirect: (url) => `REDIRECT:${url}` };
  const mocks = {
-  Layout: null, Fragment: null, EvaluationReadOnly: null, ApiError: class ApiError extends Error { constructor(status) { super('api'); this.status = status; } },
+  Layout: null, Fragment: null, EvaluationReadOnly: null, OdontologyPatientHistory: (_astro, props) => `<section>HISTORY:${props.state}:${props.items.length}:NEXTSTART${props.nextHref ?? ''}:LINKS${Object.values(props.links ?? {}).join('|')}</section>`, ApiError: class ApiError extends Error { constructor(status) { super('api'); this.status = status; } },
   actions: { recordTeacherConsent: 'record', validateTeacherSubmission: 'validate', requestTeacherCorrection: 'correct' }, isInputError: () => false,
   teacherGrant: (_cookies, grant) => options.denied ? false : grant === 'kinesiology-evaluations:verify-consent' ? !!options.verify : grant === 'kinesiology-evaluations:review' ? options.review !== false : grant === 'oral-surgery-drafts:read' ? !!options.oralSurgeryRead : grant === 'kinesiology-evolutions:read' ? !!options.evolutions : grant === 'hygiene-preventive-drafts:read' ? !!options.hygiene : true,
   parseTeacherPagination: (params) => ({ limit: Number(params.get('limit') ?? 50), offset: Number(params.get('offset') ?? options.offset ?? 0) }),
@@ -67,9 +67,11 @@ async function render(path, options = {}) {
   // Hygiene reads exist only for the hygiene grant (off by default), so the Oral Surgery and Kinesiology renders are unchanged.
   listHygieneContexts: async () => { requests.push('hygiene-discovery'); if (options.hygieneDiscoveryFailure) throw new Error('offline'); return { status: 'ok', items: options.hygieneContexts ?? [] }; },
   isHygieneContext: (contexts, subjectId, groupId) => contexts.some((item) => item.subject_id === subjectId && item.academic_group_id === groupId),
-  listHygieneDrafts: async () => { requests.push('hygiene-list'); return []; },
-  listEndodonticsContexts: async () => ({ status: 'ok', items: [] }),
-  listEndodonticsDrafts: async () => [],
+  listHygieneDrafts: async () => { requests.push('hygiene-list'); return options.hygieneDrafts ?? []; },
+  parseOdontologyHistoryPage: (params) => { if (params.get('history_limit') === 'bad') throw new Error('invalid'); return { limit: Number(params.get('history_limit') ?? 50), offset: Number(params.get('history_offset') ?? 0) }; },
+  listOdontologyPatientHistory: async (patientId, _cookies, page) => { requests.push(`history:${patientId}:${page.limit}:${page.offset}`); if (options.historyStatus) throw new mocks.ApiError(options.historyStatus); return options.historyItems ?? []; },
+  listEndodonticsContexts: async () => ({ status: 'ok', items: options.endoContexts ?? [] }),
+  listEndodonticsDrafts: async () => options.endoDrafts ?? [],
   actionHrefWithContext: (action) => action,
   $$createAstro: () => ({}), $$createComponent: (component) => component,
   $$render: async (strings, ...values) => { let output = ''; for (let i = 0; i < strings.length; i++) output += strings[i] + await html(values[i]); return output; },
@@ -125,6 +127,43 @@ test('teacher cross snapshot HTML contains clinical content but no origin action
  const denied = await render('src/pages/teacher-clinical/other-contexts/[id].astro', { crossFailure: 404 });
  assert.match(denied.html, /La ficha no está disponible/);
  assert.doesNotMatch(denied.html, /Estable|Enviada:/);
+});
+
+test('teacher history requires an exact selected dental cohort, uses trusted patient, and isolates failures', async () => {
+ const unrelatedEndodontics = await render('src/pages/teacher-clinical.astro', { query: `assignment_id=${id}`, endoContexts: [{ subject_id: otherGroup, academic_group_id: group }] });
+ assert.equal(unrelatedEndodontics.requests.some((call) => call.startsWith('history:')), false, 'global visibility is not selected-cohort authorization');
+ const selectedEndodontics = await render('src/pages/teacher-clinical.astro', { query: `assignment_id=${id}&patient_id=${patient}&student_id=${group}&limit=7&offset=14&status=validated&date_from=2026-01-01&history_limit=1&history_offset=4&untrusted=secret`, endoContexts: [{ subject_id: subject, academic_group_id: group }], endoDrafts: [{ id: '81', patient_id: patient, origin_subject_id: subject, origin_group_id: group }], historyItems: [{ kind: 'endodontics', id: '1', draft_id: '81', status: 'closed', finalized_at: '2026-01-01T00:00:00Z' }] });
+ assert.ok(selectedEndodontics.requests.includes(`history:${patient}:1:4`));
+ assert.match(selectedEndodontics.html, /HISTORY:ready:1/);
+ assert.match(selectedEndodontics.html.match(/<section>HISTORY:[\s\S]*?<\/section>/)?.[0] ?? '', /teacher-clinical\/endodontics\/81/);
+ assert.match(selectedEndodontics.html, /NEXTSTART\/teacher-clinical\?[^:]*assignment_id=9007199254741061[^:]*limit=7[^:]*offset=14[^:]*patient_id=11111111-1111-4111-8111-111111111111[^:]*student_id=33333333-3333-4333-8333-333333333333[^:]*status=validated[^:]*date_from=2026-01-01[^:]*history_limit=1[^:]*history_offset=5/);
+ assert.doesNotMatch(selectedEndodontics.html, /untrusted=secret/);
+ const wrongPatient = await render('src/pages/teacher-clinical.astro', { query: `assignment_id=${id}`, endoContexts: [{ subject_id: subject, academic_group_id: group }], endoDrafts: [{ id: '81', patient_id: otherGroup, origin_subject_id: subject, origin_group_id: group }], historyItems: [{ kind: 'endodontics', id: '1', draft_id: '81', status: 'closed', finalized_at: '2026-01-01T00:00:00Z' }] });
+ assert.doesNotMatch(wrongPatient.html.match(/<section>HISTORY:[\s\S]*?<\/section>/)?.[0] ?? '', /teacher-clinical\/endodontics\/81/);
+ const wrongOral = await render('src/pages/teacher-clinical.astro', { query: `assignment_id=${id}`, oralSurgeryRead: true, contexts: [{ subject_id: subject, academic_group_id: group }], oralDrafts: [oralDraft({ id: '82', patient_id: otherGroup })], historyItems: [{ kind: 'oral_surgery', id: '1', draft_id: '82', status: 'closed', finalized_at: '2026-01-01T00:00:00Z' }] });
+ assert.doesNotMatch(wrongOral.html.match(/<section>HISTORY:[\s\S]*?<\/section>/)?.[0] ?? '', /teacher-clinical\/oral-surgery\/82/);
+ const hygieneHistory = await render('src/pages/teacher-clinical.astro', {
+  query: `assignment_id=${id}`, hygiene: true, hygieneContexts: [{ subject_id: subject, academic_group_id: group }],
+  hygieneDrafts: [{ id: '83', patient_id: otherGroup, origin_subject_id: subject, origin_group_id: group }, { id: '84', patient_id: patient, origin_subject_id: subject, origin_group_id: group }],
+  historyItems: ['83', '84'].map((draft_id, index) => ({ kind: 'hygiene_procedure', id: String(index + 1), draft_id, status: 'approved', finalized_at: '2026-01-01T00:00:00Z' })),
+ });
+ const hygieneTimeline = hygieneHistory.html.match(/<section>HISTORY:[\s\S]*?<\/section>/)?.[0] ?? '';
+ assert.doesNotMatch(hygieneTimeline, /teacher-clinical\/hygiene-preventive\/83/);
+ assert.match(hygieneTimeline, /teacher-clinical\/hygiene-preventive\/84\?/);
+ const badClinical = await render('src/pages/teacher-clinical.astro', { query: `assignment_id=${id}&evaluation_id=bad&history_limit=1`, endoContexts: [{ subject_id: subject, academic_group_id: group }], historyItems: [{ kind: 'endodontics', id: '1', draft_id: '91', status: 'closed', finalized_at: '2026-01-01T00:00:00Z' }] });
+ assert.match(badClinical.html, /NEXTSTART\/teacher-clinical\?[^:]*assignment_id=9007199254741061[^:]*history_limit=1[^:]*history_offset=1/);
+ assert.doesNotMatch(badClinical.html, /NEXTSTART[^:]*evaluation_id=bad/);
+
+ const invalid = await render('src/pages/teacher-clinical.astro', { query: `assignment_id=${id}&history_limit=bad`, endoContexts: [{ subject_id: subject, academic_group_id: group }] });
+ assert.doesNotMatch(invalid.requests.join(','), /history:/);
+ assert.match(invalid.html, /HISTORY:invalid/);
+ const forbidden = await render('src/pages/teacher-clinical.astro', { query: `assignment_id=${id}`, endoContexts: [{ subject_id: subject, academic_group_id: group }], historyStatus: 403 });
+ assert.match(forbidden.html, /HISTORY:forbidden/);
+ const invalidRequest = await render('src/pages/teacher-clinical.astro', { query: `assignment_id=${id}`, endoContexts: [{ subject_id: subject, academic_group_id: group }], historyStatus: 400 });
+ assert.match(invalidRequest.html, /HISTORY:invalid/);
+ assert.doesNotMatch(invalidRequest.html, /api|raw/);
+ const unauthenticated = await render('src/pages/teacher-clinical.astro', { query: `assignment_id=${id}`, endoContexts: [{ subject_id: subject, academic_group_id: group }], historyStatus: 401 });
+ assert.match(unauthenticated.html, /REDIRECT:\/auth\/login/);
 });
 
 test('teacher discovery renders selected contextual patient and all-status list without mutation controls', async () => {
@@ -356,7 +395,7 @@ test('teacher read-only renderer shows actual clinical content, false/null antec
 // Oral Surgery I discovery branch (D12): only with the oral-surgery read grant and a selected assignment.
 test('teacher discovery with an enabled pair lists Oral Surgery drafts instead of Kinesiology records', async () => {
  const result = await render('src/pages/teacher-clinical.astro', { query: `assignment_id=${id}`, oralSurgeryRead: true, contexts: [{ subject_id: subject, academic_group_id: group }], oralDrafts: [oralDraft()] });
- assert.deepEqual(result.requests, ['assignments', 'discovery', 'oral-list']);
+ assert.deepEqual(result.requests, ['assignments', 'discovery', 'oral-list', `history:${patient}:50:0`]);
  assert.deepEqual(result.oralListings, [{ context: { patient_id: patient, subject_id: subject, academic_group_id: group }, page: { limit: 50, offset: 0 } }]);
  assert.match(result.html, /Abrir borrador de Cirugía Oral I · versión 4/);
  assert.match(result.html, /\/teacher-clinical\/oral-surgery\/9007199254741070\?patient_id=/);

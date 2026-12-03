@@ -211,7 +211,7 @@ async function renderList(w, { token = teacherToken({ permissions: LIST_PERMISSI
  const teacherRole = ['teacher', 'docente'].includes(String(actor.role).toLowerCase());
  const teacherGrant = (_cookies, grant) => teacherRole && Array.isArray(actor.permissions) && actor.permissions.includes(grant);
  const page = await compileAstro(listPagePath, {
-  ...runtime, Layout: null, ApiError: w.ApiError, teacherGrant,
+  ...runtime, Layout: null, OdontologyPatientHistory: () => null, ApiError: w.ApiError, teacherGrant,
   parseTeacherPagination: () => ({ limit: 50, offset: 0 }),
   parseTeacherAssignmentFilters: () => ({}),
   listTeacherPatients: async () => ({ items: [patientRow], limit: 50, offset: 0 }),
@@ -231,6 +231,8 @@ async function renderList(w, { token = teacherToken({ permissions: LIST_PERMISSI
   listHygieneContexts: async () => ({ status: 'ok', items: [] }),
   listEndodonticsContexts: w.api.listEndodonticsContexts,
   listEndodonticsDrafts: w.api.listEndodonticsDrafts,
+  parseOdontologyHistoryPage: () => ({ limit: 50, offset: 0 }),
+  listOdontologyPatientHistory: async () => [],
  });
  const output = await html(page({ createAstro: () => Astro }, {}, {}));
  if (output.startsWith('REDIRECT:')) return { redirect: output.slice('REDIRECT:'.length), html: '' };

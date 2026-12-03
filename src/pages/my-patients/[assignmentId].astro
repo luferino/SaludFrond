@@ -14,6 +14,10 @@ import { isOralSurgeryContext, listOralSurgeryContexts } from '../../pods/oral-s
 import { listHygieneDrafts, type HygieneDraft } from '../../pods/hygiene-preventive-draft/api';
 import { isHygieneContext, listHygieneContexts } from '../../pods/hygiene-preventive-draft/discovery';
 import { endodonticsCreateFailureMessage, loadEndodonticsAssignmentEntry, type EndodonticsVisibleEntry } from '../../pods/endodontics-draft/assignment-entry';
+import OdontologyPatientHistory from '../../components/clinical/OdontologyPatientHistory.astro';
+import { listOdontologyPatientHistory, parseOdontologyHistoryPage, type OdontologyHistoryItem } from '../../pods/odontology-patient-history/api';
+
+Astro.response.headers.set('Cache-Control', 'no-store');
 
 const assignmentId = Astro.params.assignmentId ?? '';
 const decimalId = /^[1-9]\d{0,18}$/.test(assignmentId) && BigInt(assignmentId) <= 9223372036854775807n;
@@ -43,6 +47,9 @@ let hygieneDrafts: HygieneDraft[] = [];
 let hygieneForbidden = false;
 let endodonticsEnabled = false;
 let endodontics: EndodonticsVisibleEntry | null = null;
+let historyItems: OdontologyHistoryItem[] = [];
+let historyState: 'ready' | 'empty' | 'invalid' | 'forbidden' | 'error' = 'ready';
+let historyPage = { limit: 50, offset: 0 };
 const result = Astro.getActionResult(actions.createKinesiologyEvaluation);
 if (result?.data?.success === false && /sesión venció/i.test(result.data.error)) {
 	return Astro.redirect(`/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`);
@@ -171,6 +178,40 @@ const showOral = oralSurgeryEnabled && !discoveryError;
 const showHygiene = hygieneEnabled && !discoveryError;
 const showEndodontics = endodonticsEnabled && endodontics !== null && !discoveryError;
 const showKinesiology = !oralSurgeryEnabled && !hygieneEnabled && !endodonticsEnabled && !endodonticsUnavailable && !discoveryError;
+// History validation and loading are independent from the clinical module reads above.
+const showHistory = Astro.request.method === 'GET' && !!assignment && !unavailable && !loadError && !discoveryError && (showOral || showHygiene || showEndodontics);
+if (showHistory && assignment) {
+	try { historyPage = parseOdontologyHistoryPage(query); }
+	catch { historyState = 'invalid'; }
+	if (historyState !== 'invalid') {
+		try {
+			historyItems = await listOdontologyPatientHistory(assignment.patient_id, Astro.cookies, historyPage);
+			historyState = historyItems.length ? 'ready' : 'empty';
+		} catch (error) {
+			if (error instanceof ApiError && error.status === 401) return Astro.redirect(`/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`);
+			historyState = error instanceof ApiError && error.status === 403 ? 'forbidden' : error instanceof ApiError && error.status === 400 ? 'invalid' : 'error';
+		}
+	}
+}
+const historyLinks: Record<string, string> = {};
+if (showHistory && assignment) {
+	const carrier = { assignment_id: assignment.id, ...assignmentListCarrier({ ...pagination, filters: listFilters }) };
+	for (const item of historyItems) {
+		if (item.kind === 'oral_surgery' && showOral && oralSurgeryDrafts.some((draft) => draft.id === item.draft_id && draft.patient_id === assignment.patient_id && draft.origin_subject_id === assignment.subject_id && draft.origin_group_id === assignment.academic_group_id)) historyLinks[`oral_surgery:${item.draft_id}`] = `/oral-surgery-drafts/${item.draft_id}?${new URLSearchParams({ ...carrier, ...clinicalFilterCarrier(query) })}`;
+		if (item.kind === 'hygiene_procedure' && showHygiene && hygieneDrafts.some((draft) => draft.id === item.draft_id && draft.patient_id === assignment.patient_id && draft.origin_subject_id === assignment.subject_id && draft.origin_group_id === assignment.academic_group_id)) historyLinks[`hygiene_procedure:${item.draft_id}`] = `/hygiene-preventive-drafts/${item.draft_id}?${new URLSearchParams({ ...carrier, ...clinicalFilterCarrier(query) })}`;
+		if (item.kind === 'endodontics' && showEndodontics && endodontics?.drafts.some((draft) => draft.id === item.draft_id)) historyLinks[`endodontics:${item.draft_id}`] = `/endodontics-drafts/${item.draft_id}?${new URLSearchParams({ assignment_id: assignment.id })}`;
+	}
+}
+const historyClinicalCarrier = filterError ? {} : Object.fromEntries(Object.entries(clinicalFilters).filter(([, value]) => typeof value === 'string' && value));
+const historyHref = (offset: number) => {
+	const params = new URLSearchParams(assignmentListQuery({ ...pagination, filters: listFilters }));
+	for (const [key, value] of Object.entries(historyClinicalCarrier)) params.set(key, value);
+	params.set('history_limit', String(historyPage.limit));
+	params.set('history_offset', String(offset));
+	return `${Astro.url.pathname}?${params}`;
+};
+const historyPreviousHref = showHistory && historyPage.offset > 0 ? historyHref(Math.max(0, historyPage.offset - historyPage.limit)) : undefined;
+const historyNextHref = showHistory && historyItems.length === historyPage.limit && historyPage.offset + historyPage.limit <= 2_147_483_647 ? historyHref(historyPage.offset + historyPage.limit) : undefined;
 // Both forms render two sections; a single form keeps its create form in the header, as it always has.
 const stacked = showOral && showHygiene;
 const oralSurgeryResult = showOral ? Astro.getActionResult(actions.createOralSurgeryDraft) : undefined;
@@ -272,6 +313,7 @@ const createEndodonticsHref = showEndodontics ? actionHrefWithContext(actions.cr
 					<p class="hint">Cada creación inicia un borrador nuevo y vacío.</p>
 				</form> : null}
 			</header>
+			{showHistory && <OdontologyPatientHistory items={historyItems} state={historyState} links={historyLinks} previousHref={historyPreviousHref} nextHref={historyNextHref} />}
 			{!discoveryError && (oralSurgeryEnabled || (!hygieneEnabled && !endodonticsEnabled && !endodonticsUnavailable)) && <form method="GET" class="clinical-filters" aria-label="Filtrar listas clínicas">
 				<input type="hidden" name="limit" value={pagination.limit} />
 				<input type="hidden" name="offset" value={pagination.offset} />
