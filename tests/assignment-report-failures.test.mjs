@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { buildAssignmentReportXlsx } from '../src/pods/assignment-report/xlsx.ts';
 
 const require = createRequire(import.meta.resolve('astro/package.json'));
 const { transform } = require('@astrojs/compiler');
@@ -21,7 +22,7 @@ class FixtureApiError extends Error {
 
 async function loadModule(path, options = {}) {
   const cache = new Map();
-  const context = vm.createContext({ URL, URLSearchParams, Date, Number, String, Array, Object, Math, Intl, Error, atob, fetch: options.fetch });
+  const context = vm.createContext({ URL, URLSearchParams, Date, Number, String, Array, Object, Math, Intl, Error, RangeError, atob, btoa, fetch: options.fetch });
   async function build(relative) {
     const url = relative instanceof URL ? relative : new URL(relative, root);
     if (cache.has(url.href)) return cache.get(url.href);
@@ -34,6 +35,11 @@ async function loadModule(path, options = {}) {
         return new vm.SyntheticModule(['ApiError', 'apiFetch'], function () {
           this.setExport('ApiError', FixtureApiError);
           this.setExport('apiFetch', options.apiFetch ?? (async () => { throw new Error('Unexpected API request'); }));
+        }, { context });
+      }
+      if (specifier === './xlsx') {
+        return new vm.SyntheticModule(['buildAssignmentReportXlsx'], function () {
+          this.setExport('buildAssignmentReportXlsx', buildAssignmentReportXlsx);
         }, { context });
       }
       const target = new URL(specifier.endsWith('.ts') ? specifier : `${specifier}.ts`, parent.identifier);
@@ -67,6 +73,7 @@ async function reportModule(options = {}) {
 
 async function renderPage(options = {}) {
   const report = await reportModule(options);
+  const { assignmentReportDownload, assignmentReportRows } = await loadModule('src/pods/assignment-report/download.ts');
   let code = (await transform(await readFile(new URL(pagePath, root), 'utf8'), { filename: pagePath })).code;
   const ast = ts.createSourceFile('assignment-report.ts', code, ts.ScriptTarget.Latest, true);
   const removals = ast.statements.filter((statement) => ts.isImportDeclaration(statement) || statement.getText(ast).startsWith('export const $$metadata')).map((statement) => [statement.getFullStart(), statement.getEnd()]);
@@ -86,6 +93,7 @@ async function renderPage(options = {}) {
     Fragment: (props) => props.children,
     ApiError: FixtureApiError,
     loadAssignmentReportPage: report.loadAssignmentReportPage,
+    assignmentReportDownload, assignmentReportRows,
     $$createAstro: () => ({}), $$createComponent: (component) => component,
     $$render: async (strings, ...values) => { let out = ''; for (let i = 0; i < strings.length; i++) out += strings[i] + await html(values[i]); return out; },
     $$renderComponent: async (_result, _name, component, _props, slots) => typeof component === 'function' ? component({ children: await slots?.default?.() }) : slots?.default?.() ?? '',
