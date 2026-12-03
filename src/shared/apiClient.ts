@@ -102,6 +102,7 @@ export async function apiFetchBinary(path: string, opts: ApiBinaryOptions): Prom
 			method: opts.method ?? 'GET',
 			headers,
 			body: opts.body,
+			redirect: 'error',
 		});
 	} catch {
 		throw new Error('Service unavailable');

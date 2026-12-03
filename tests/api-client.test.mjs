@@ -17,10 +17,15 @@ async function harness({ token = 'token', responses = [] } = {}) {
   delete(name) { deleted.push(name); },
  };
  const sandbox = vm.createContext({ URL, Response, Error, Date, fetch: async (url, init) => {
-  requests.push({ url, method: init.method, headers: init.headers, body: init.body });
+  requests.push({ url, method: init.method, headers: init.headers, body: init.body, redirect: init.redirect });
   const response = responses.shift();
   if (!response) throw new Error(`Unexpected request ${init.method} ${url}`);
   if (response.networkError) throw new TypeError('fetch failed');
+  if (response.location) {
+   if (init.redirect === 'error') throw new TypeError('unexpected redirect');
+   requests.push({ url: response.location, method: init.method, body: init.body });
+   return new Response('fixture', { headers: { 'Content-Type': 'application/pdf' } });
+  }
   return Response.json(response.body ?? {}, { status: response.status ?? 200 });
  } });
  const cache = new Map();
@@ -39,7 +44,7 @@ async function harness({ token = 'token', responses = [] } = {}) {
  }
  const mod = await compile('src/shared/apiClient.ts');
  await mod.evaluate();
- return { apiFetch: mod.namespace.apiFetch, ApiError: mod.namespace.ApiError, requests, deleted, cookies };
+ return { apiFetch: mod.namespace.apiFetch, apiFetchBinary: mod.namespace.apiFetchBinary, requests, deleted, cookies };
 }
 
 test('a supplied header is sent, and a caller cannot override Authorization or Content-Type', async () => {
@@ -64,6 +69,7 @@ test('a call without headers keeps the exact request shape and the 401 session c
  assert.deepEqual(plain(get.requests[0].headers), { 'Content-Type': 'application/json', Authorization: 'Bearer token' });
  assert.equal(get.requests[0].method, 'GET');
  assert.equal(get.requests[0].body, undefined);
+ assert.equal(get.requests[0].redirect, undefined);
 
  const post = await harness({ responses: [{ body: { ok: true } }] });
  await post.apiFetch('/x', { method: 'POST', body: { b: 2 }, cookies: post.cookies });
@@ -73,4 +79,15 @@ test('a call without headers keeps the exact request shape and the 401 session c
  const unauthorized = await harness({ responses: [{ status: 401, body: { error: { code: 'EXPIRED', message: 'expired' } } }] });
  await assert.rejects(unauthorized.apiFetch('/x', { cookies: unauthorized.cookies }), (error) => error.status === 401 && error.code === 'UNAUTHORIZED');
  assert.deepEqual(unauthorized.deleted, ['session']);
+});
+
+test('authenticated PDF GET and POST refuse upstream redirects instead of returning or forwarding bytes', async () => {
+ const path = '/oral-surgery-drafts/1/consent/2/attachment';
+ for (const method of ['GET', 'POST']) {
+  const h = await harness({ responses: [{ location: 'https://redirect.invalid/other.pdf' }] });
+  const body = method === 'POST' ? new TextEncoder().encode('%PDF-fictitious') : undefined;
+  await assert.rejects(h.apiFetchBinary(path, { method, body, contentType: 'application/pdf', cookies: h.cookies }), /^Error: Service unavailable$/);
+  assert.deepEqual(h.requests.map(({ url, redirect }) => [url, redirect]), [[`https://backend.invalid${path}`, 'error']]);
+  assert.deepEqual(h.deleted, []);
+ }
 });
