@@ -19,7 +19,7 @@ async function harness(responses = []) {
   set: (...args) => writes.push(['set', ...args]), delete: (...args) => writes.push(['delete', ...args]),
  };
  const sandbox = vm.createContext({ URL, URLSearchParams, Response, Error, Date, BigInt, fetch: async (url, init) => {
-  requests.push({ url, method: init.method, body: init.body === undefined ? undefined : JSON.parse(init.body) });
+  requests.push({ url, method: init.method, authorization: init.headers.Authorization, body: init.body === undefined ? undefined : JSON.parse(init.body) });
   const response = responses.shift();
   if (!response) throw new Error(`Unexpected request ${init.method} ${url}`);
   return Response.json(response.body, { status: response.status ?? 200 });
@@ -49,14 +49,15 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 test('history listing is authenticated GET, preserves every approved row and BIGINT strings', async () => {
  const rows = [
-  item({ kind: 'oral_surgery', id: '7', draft_id: '3', status: 'closed' }),
-  item({ kind: 'hygiene_procedure', id: '8', draft_id: '3' }),
-  item({ kind: 'hygiene_procedure', id: '7', draft_id: '3', finalized_at: '2026-11-18T09:00:00-03:00' }),
+  item({ kind: 'oral_surgery', id: '7', draft_id: '3', status: 'closed', finalized_at: '2026-11-19T12:00:00Z' }),
   item({ kind: 'endodontics', id: largeId, draft_id: '9', status: 'discharged' }),
+  item({ kind: 'endodontics', id: '10', draft_id: '4', status: 'closed' }),
+  item({ kind: 'hygiene_procedure', id: '10', draft_id: '3' }),
+  item({ kind: 'hygiene_procedure', id: '9', draft_id: '3', finalized_at: '2026-11-18T09:00:00-03:00' }),
  ];
  const env = await harness([{ body: { items: rows } }]);
  assert.deepEqual(plain(await env.api.listOdontologyPatientHistory(patientId, env.cookies, { limit: 7, offset: 11 })), rows);
- assert.deepEqual(env.requests, [{ url: `https://backend.invalid/odontology-patient-history/${patientId}?limit=7&offset=11`, method: 'GET', body: undefined }]);
+ assert.deepEqual(env.requests, [{ url: `https://backend.invalid/odontology-patient-history/${patientId}?limit=7&offset=11`, method: 'GET', authorization: 'Bearer session-token', body: undefined }]);
  assert.deepEqual(env.writes, []);
 });
 
@@ -64,8 +65,12 @@ test('empty history is an empty list and server errors remain errors', async () 
  const empty = await harness([{ body: { items: [] } }]);
  assert.deepEqual(plain(await empty.api.listOdontologyPatientHistory(patientId, empty.cookies)), []);
  assert.equal(empty.requests[0].url, `https://backend.invalid/odontology-patient-history/${patientId}?limit=50&offset=0`);
- const forbidden = await harness([{ status: 403, body: { error: { code: 'FORBIDDEN', message: 'denied' } } }]);
- await assert.rejects(forbidden.api.listOdontologyPatientHistory(patientId, forbidden.cookies), (error) => error.status === 403);
+ for (const status of [400, 401, 403]) {
+  const rejected = await harness([{ status, body: { error: { message: 'fixture refusal' } } }]);
+  await assert.rejects(rejected.api.listOdontologyPatientHistory(patientId, rejected.cookies), (error) => error.status === status);
+  assert.equal(rejected.requests.length, 1);
+  assert.deepEqual(plain(rejected.writes), status === 401 ? [['delete', 'session', { path: '/' }]] : []);
+ }
 });
 
 test('invalid patient UUID and paging inputs are rejected before fetching', async () => {
@@ -90,8 +95,8 @@ test('history response and each row must have exact fields, supported kind/statu
  const invalidBodies = [
   {}, { items: [], extra: true }, { items: [item({ extra: true })] },
   { items: [item({ kind: 'hygiene', status: 'approved' })] },
-  { items: [item({ kind: 'oral_surgery', status: 'approved' })] },
-  { items: [item({ kind: 'endodontics', status: 'approved' })] },
+  ...Object.entries({ oral_surgery: ['approved', 'discharged', 'draft'], endodontics: ['approved', 'draft'], hygiene_procedure: ['closed', 'discharged', 'draft'] })
+   .flatMap(([kind, statuses]) => statuses.map((status) => ({ items: [item({ kind, status })] }))),
   { items: [item({ id: 3 })] }, { items: [item({ id: '0' })] }, { items: [item({ id: '01' })] },
   { items: [item({ draft_id: '1.0' })] }, { items: [item({ finalized_at: '2026-02-30T12:00:00.000Z' })] },
   { items: [item({ finalized_at: 'today' })] }, { items: [null] },
