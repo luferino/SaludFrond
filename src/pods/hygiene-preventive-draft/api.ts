@@ -401,6 +401,38 @@ export async function listHygieneDrafts(
 	return draftItems(response).map((item) => draftResponse(item, { context }));
 }
 
+export interface HygienePatientOption { patient_id: string; nombres: string; apellidos: string }
+export interface HygienePatientOptionsPage { items: HygienePatientOption[]; limit: number; offset: number }
+
+/** Search the narrowly scoped Hygiene II patient options endpoint; names are the only projected identity fields. */
+export async function listHygienePatientOptions(
+	input: { q: string; limit?: number; offset?: number },
+	cookies: AstroCookies,
+): Promise<HygienePatientOptionsPage> {
+	if (typeof input.q !== 'string' || input.q.includes('\u0000') || [...input.q].length > 100 || input.q.trim() === '') {
+		throw new Error('La búsqueda de pacientes no es válida.');
+	}
+	const q = input.q.trim();
+	const limit = input.limit ?? 20;
+	const offset = input.offset ?? 0;
+	if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 10000) {
+		throw new Error('La paginación de pacientes no es válida.');
+	}
+	const query = new URLSearchParams({ q, limit: String(limit), offset: String(offset) });
+	const response: unknown = await apiFetch<unknown>(`/hygiene-preventive-drafts/patient-options?${query}`, { cookies });
+	if (!record(response) || !exactKeys(response, ['items', 'limit', 'offset']) || !Array.isArray(response.items)
+		|| response.limit !== limit || response.offset !== offset || response.items.length > limit) {
+		throw new Error('La respuesta de pacientes no es válida.');
+	}
+	const items: unknown[] = response.items;
+	if (!items.every((item) => record(item) && exactKeys(item, ['patient_id', 'nombres', 'apellidos'])
+		&& uuid(item.patient_id) && typeof item.nombres === 'string' && !item.nombres.includes('\u0000') && !LONE_SURROGATE.test(item.nombres)
+		&& typeof item.apellidos === 'string' && !item.apellidos.includes('\u0000') && !LONE_SURROGATE.test(item.apellidos))) {
+		throw new Error('La respuesta de pacientes no es válida.');
+	}
+	return { items: items as HygienePatientOption[], limit, offset };
+}
+
 export interface HygieneDraftAdminFilters { patient_id?: string; subject_id?: string; academic_group_id?: string }
 
 /** Administrator consultation: one page of visible drafts, newest id first, optionally filtered by academic origin. */
