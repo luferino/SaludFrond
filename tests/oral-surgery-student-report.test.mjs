@@ -69,6 +69,7 @@ const authorization = (draftVersion) => ({
 	authorized_by: authorId, teacher_habilitation_id: habilitationId, authorized_at: iso,
 });
 const authHistory = (draftVersion) => ({ draft_version: '3', current_authorization_id: '11', authorizations: [authorization(draftVersion)] });
+const declaration = (overrides = {}) => ({ id: '7', draft_id: largeId, draft_version: '3', plan_revision: '2', treatment_plan: stored.treatment_plan, declared_by: authorId, declared_at: iso, ...overrides });
 const consentNone = { draft_version: '3', plan_revision: '2', current_declaration_id: null, declarations: [] };
 const authNone = { draft_version: '3', current_authorization_id: null, authorizations: [] };
 const errorBody = (code, message) => ({ error: { code, message } });
@@ -180,7 +181,8 @@ async function environment(routes = {}) {
 		const state = ['unavailable', 'loadError', 'eligible', 'editable', 'editHint', 'draft', 'formValues', 'formVersion', 'unsaved', 'saveError',
 			'canDeclare', 'declareError', 'consent', 'consentError', 'authorizationStatus', 'authorizationError', 'saved', 'declared', 'limit', 'offset', 'saveHref', 'declareHref',
 			'report', 'reportError', 'closed', 'reportActions', 'reportAuthorizationMissing', 'reportStale', 'reportFields', 'reportFormVersion',
-			'reportFormDraftVersion', 'reportSaveError', 'reportSaved', 'reportUnsaved', 'reportSaveHref', 'evaluation', 'evaluationError', 'evaluationNoGradeCopy'];
+			'reportFormDraftVersion', 'reportSaveError', 'reportSaved', 'reportUnsaved', 'reportSaveHref', 'evaluation', 'evaluationError', 'evaluationNoGradeCopy',
+			'authorStudent', 'editable', 'canUploadConsentAttachment', 'currentDeclaration'];
 		const script = `async function renderPage() {${declarations}\nreturn { ${state.join(', ')} };\n}`;
 		const output = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } }).outputText;
 		vm.runInContext(output, sandbox);
@@ -194,6 +196,36 @@ async function environment(routes = {}) {
 const sourceOfPage = () => readFile(new URL(pagePath, root), 'utf8');
 
 // R1 and R2: create and edit forms of the report.
+
+test('consent PDF upload is optional, author-only, editable-only and bound to the current treatment plan', async () => {
+	const history = { draft_version: '3', plan_revision: '2', current_declaration_id: '7', declarations: [declaration({ id: '6', draft_version: '2' }), declaration()] };
+	const author = await environment(baseRoutes({ [`GET ${draftPath}/consent`]: { body: history } }));
+	const current = await author.renderPage(pagePath);
+	assert.equal(current.authorStudent, true);
+	assert.equal(current.canUploadConsentAttachment, true);
+	assert.equal(current.currentDeclaration.id, '7');
+	assert.equal(author.requests.some((request) => request.url.endsWith('/attachment')), false, 'rendering consent history never downloads an attachment');
+	const noWrite = await environment(baseRoutes({ [`GET ${draftPath}/consent`]: { body: history } }));
+	const readOnlyAuthor = await noWrite.renderPage(pagePath, { actor: student({ permissions: ['oral-surgery-drafts:read'] }) });
+	assert.equal(readOnlyAuthor.authorStudent, true, 'download identity does not depend on write permission');
+	assert.equal(readOnlyAuthor.editable, false);
+	assert.equal(readOnlyAuthor.canUploadConsentAttachment, false);
+	const stale = await environment(baseRoutes({ [`GET ${draftPath}/consent`]: { body: { ...history, draft_version: '2' } } }));
+	assert.equal((await stale.renderPage(pagePath)).canUploadConsentAttachment, false);
+	const afterNonPlanEdit = await environment(baseRoutes({ [`GET ${draftPath}/consent`]: { body: { ...history, declarations: [declaration({ draft_version: '2' })] } } }));
+	assert.equal((await afterNonPlanEdit.renderPage(pagePath)).canUploadConsentAttachment, true);
+	const wrongPlan = await environment(baseRoutes({ [`GET ${draftPath}/consent`]: { body: { ...history, declarations: [declaration({ plan_revision: '1' })] } } }));
+	assert.equal((await wrongPlan.renderPage(pagePath)).canUploadConsentAttachment, false);
+	const closed = await environment(baseRoutes({ [`GET ${draftPath}/consent`]: { body: history }, [`GET ${draftPath}/operative-report`]: { body: closedReport() } }));
+	assert.equal((await closed.renderPage(pagePath)).canUploadConsentAttachment, false);
+	const source = await sourceOfPage();
+	assert.match(source, /authorStudent && <p><a href=\{attachmentHref\(item\.id\)\}>Descargar copia PDF/);
+	assert.match(source, /canUploadConsentAttachment && item\.id === consent\.current_declaration_id/);
+	assert.match(source, /type="file" accept="application\/pdf,\.pdf"/);
+	assert.match(source, /body: file, redirect: 'error'/);
+	assert.match(source, /response\.status === 201/);
+	assert.match(source, /<noscript><p>Para adjuntar una copia PDF/);
+});
 
 test('R1 a 404 for the report means no report yet: the create form has no expected_version and sends the current draft version', async () => {
 	const env = await environment(baseRoutes());
@@ -529,5 +561,7 @@ test('compiles the student editor with the installed Astro compiler', async () =
 	const generated = ts.transpileModule(result.code, { reportDiagnostics: true, compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
 	const syntaxErrors = generated.diagnostics.filter((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error);
 	assert.deepEqual(syntaxErrors.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')), []);
-	assert.doesNotMatch(source, /fetch\(/);
+	assert.match(source, /fetch\(attachmentForm\.dataset\.uploadUrl!/);
+	assert.match(source, /attachmentButton\?\.addEventListener\('click'/);
+	assert.doesNotMatch(source, /fetch\([^\n]*method:\s*'GET'/);
 });

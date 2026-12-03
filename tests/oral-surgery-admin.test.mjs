@@ -239,6 +239,11 @@ test('A3 a report 404 means no report, and a closed report is returned with its 
 	assert.deepEqual([page.report.status, page.report.closed_by, page.report.closed_at], ['closed', teacherId, iso]);
 });
 
+test('A3 administrator detail does not expose consent attachment download controls', async () => {
+	const source = await readFile(new URL(detailPage, root), 'utf8');
+	assert.doesNotMatch(source, /Descargar copia PDF|attachment/);
+});
+
 test('A3 each history failure is isolated in its own alert and the draft still renders', async () => {
 	const failing = { status: 500, body: {} };
 	for (const [path, field] of [['consent', 'consentError'], ['authorizations', 'authorizationError'], ['operative-report', 'reportError'], ['practical-evaluation', 'practicalError']]) {
