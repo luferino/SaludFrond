@@ -1,0 +1,194 @@
+---
+export const prerender = false;
+import Layout from '../../../layouts/Layout.astro';
+import { actions } from 'astro:actions';
+import EndodonticsDiagnosticFields from '../../../components/clinical/EndodonticsDiagnosticFields.astro';
+import EndodonticsTreatmentReportFields from '../../../components/clinical/EndodonticsTreatmentReportFields.astro';
+import { ApiError } from '../../../shared/apiClient';
+import { formatDateOnlyLong } from '../../../shared/dateOnly';
+import { decodeJwt, isTokenValid } from '../../../shared/jwt';
+import { teacherGrant } from '../../../pods/teacher-clinical/api';
+import { loadEndodonticsTeacherDetail, type EndodonticsTeacherDetail } from '../../../pods/endodontics-draft/teacher-detail';
+import type { EndodonticsTreatmentAttendance, EndodonticsTreatmentDischarge } from '../../../pods/endodontics-draft/api';
+import {
+ approveErrorCopy, approvedAtLabel, approvedNoticeVisible, dischargeErrorCopy, dischargeNoticeVisible, isRecordId,
+ loadTeacherDischarge, loadTeacherVisits, returnDaysCopy, successId, type TeacherSection,
+} from '../../../pods/endodontics-draft/teacher-visits';
+
+// Spanish UI copy, following the neighbouring teacher pages. Non-visible states never name or hint at draft content.
+const COPY = {
+ denied: 'No tenés permiso para consultar este diagnóstico de Endodoncia como docente.',
+ unavailable: 'Este diagnóstico no está disponible en tus contextos docentes.',
+ uncertain: 'No se pudo verificar este diagnóstico. Volvé a intentarlo más tarde.',
+};
+const REPORT_COPY = {
+ missing: 'El alumno todavía no guardó el informe de tratamiento.',
+ unavailable: 'No se pudo verificar el informe de tratamiento. No se muestra su contenido ni se habilita el cierre.',
+ closed: 'Informe de tratamiento cerrado. El informe y el diagnóstico son de solo lectura.',
+ draft: 'Informe de tratamiento en borrador.',
+};
+const VISIT_COPY = {
+ empty: 'Todavía no hay visitas registradas.',
+ unavailable: 'No se pudieron cargar las visitas. Volvé a intentarlo más tarde.',
+ approved: 'Visto bueno registrado. La visita quedó aprobada y no se puede deshacer.',
+ pending: 'Pendiente de visto bueno',
+ pendingClosed: 'Pendiente (informe cerrado)',
+ warning: 'El visto bueno es irreversible: no se puede deshacer ni editar. Revisá la visita antes de confirmar.',
+ button: 'Dar visto bueno a esta visita',
+};
+const DISCHARGE_COPY = {
+ unavailable: 'No se pudo verificar el alta. Volvé a intentarlo más tarde.',
+ none: 'Todavía no hay alta registrada.',
+ saved: 'Alta registrada.',
+ note: 'El alta es un único registro irreversible: no se puede editar ni borrar. El retorno, si lo cargás, no puede ser anterior a la fecha de alta.',
+ button: 'Registrar alta',
+};
+const loginRedirect = `/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`;
+// Clinical content is per-user and must not be cached by shared caches or the browser.
+Astro.response.headers.set('Cache-Control', 'no-store');
+const sessionToken = Astro.cookies.get('session')?.value;
+if (!sessionToken || !isTokenValid(sessionToken)) return Astro.redirect(loginRedirect);
+
+const closeResult = Astro.getActionResult(actions.closeEndodonticsTreatmentReport);
+const closeData = closeResult?.data;
+const closeError = closeResult?.error || (closeData?.success === false ? closeData.error : '');
+if (closeData?.success === false && closeData.outcome === 'session') return Astro.redirect(loginRedirect);
+if (closeData?.success && typeof closeData.id === 'string' && /^[1-9]\d{0,18}$/.test(closeData.id)) {
+ return Astro.redirect(`/teacher-clinical/endodontics/${encodeURIComponent(closeData.id)}`);
+}
+
+// Approval and discharge success are PRG: the notice is shown only after the fresh reload confirms it (D3).
+const routeId = Astro.params.id ?? '';
+const approveResult = Astro.getActionResult(actions.approveEndodonticsAttendance);
+const dischargeResult = Astro.getActionResult(actions.createEndodonticsDischarge);
+const approvedVisitId = successId(approveResult);
+if (approvedVisitId && isRecordId(routeId)) {
+ return Astro.redirect(`/teacher-clinical/endodontics/${encodeURIComponent(routeId)}?approved=${encodeURIComponent(approvedVisitId)}`);
+}
+if (successId(dischargeResult) && isRecordId(routeId)) {
+ return Astro.redirect(`/teacher-clinical/endodontics/${encodeURIComponent(routeId)}?discharge_saved=1`);
+}
+
+let snapshot: EndodonticsTeacherDetail;
+try {
+ snapshot = await loadEndodonticsTeacherDetail(Astro.params.id ?? '', Astro.cookies);
+} catch (failure) {
+ if (failure instanceof ApiError && failure.status === 401) return Astro.redirect(loginRedirect);
+ snapshot = { status: 'uncertain' };
+}
+const draft = snapshot.status === 'visible' ? snapshot.draft : undefined;
+const reportState = snapshot.status === 'visible' ? snapshot.report : undefined;
+const report = reportState?.status === 'present' ? reportState.report : undefined;
+const notice = snapshot.status === 'visible' ? '' : COPY[snapshot.status];
+const role = decodeJwt(sessionToken ?? '')?.role;
+const canClose = !closeResult && role === 'teacher' && teacherGrant(Astro.cookies, 'endodontics-treatment-reports:close')
+ && !!draft && !!report && report.status === 'draft';
+const canApprove = role === 'teacher' && teacherGrant(Astro.cookies, 'endodontics-treatment-reports:close')
+ && !!draft && !!report && report.status === 'draft';
+const closeHref = actions.closeEndodonticsTreatmentReport.toString();
+const approveHref = actions.approveEndodonticsAttendance.toString();
+const dischargeHref = actions.createEndodonticsDischarge.toString();
+const approveError = approveErrorCopy(approveResult);
+const dischargeError = dischargeErrorCopy(dischargeResult);
+const approvedParam = Astro.url.searchParams.get('approved');
+const dischargeSavedParam = Astro.url.searchParams.get('discharge_saved');
+
+// Each section loads on its own: a failed visit or discharge read is shown inside that section only (D4).
+let visits: TeacherSection<EndodonticsTreatmentAttendance[]> | undefined;
+let discharge: TeacherSection<EndodonticsTreatmentDischarge | null> | undefined;
+try {
+ if (draft && report) visits = await loadTeacherVisits(draft.id, Astro.cookies);
+ if (draft && report?.status === 'closed') discharge = await loadTeacherDischarge(draft.id, Astro.cookies);
+} catch (failure) {
+ if (failure instanceof ApiError && failure.status === 401) return Astro.redirect(loginRedirect);
+ throw failure;
+}
+const visitRows = visits?.status === 'ok' ? visits.value : null;
+const canRecordDischarge = role === 'teacher' && teacherGrant(Astro.cookies, 'endodontics-treatment-reports:close')
+ && !!draft && report?.status === 'closed' && discharge?.status === 'ok' && discharge.value === null;
+const dateLabel = (value: string) => new Date(value).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' });
+---
+<Layout>
+	<main class="clinical-page" aria-labelledby="title">
+		<p class="eyebrow"><a href="/teacher-clinical">Volver al acceso clínico docente</a></p>
+		{!draft ? <section class="notice" role="status">
+			<h1 id="title">Diagnóstico no disponible</h1>
+			<p>{notice}</p>
+		</section> : <>
+			<header>
+				<h1 id="title">Diagnóstico endodóntico · consulta docente</h1>
+				<p>Versión: <strong>{draft.version}</strong></p>
+				<p>Creado: <time datetime={draft.created_at}>{dateLabel(draft.created_at)}</time> · Actualizado: <time datetime={draft.updated_at}>{dateLabel(draft.updated_at)}</time></p>
+			</header>
+			<section aria-labelledby="diagnosis-title">
+				<h2 id="diagnosis-title">Diagnóstico · solo lectura</h2>
+				<EndodonticsDiagnosticFields content={draft.content} editable={false} />
+			</section>
+			<section aria-labelledby="report-title">
+				<h2 id="report-title">Informe de tratamiento</h2>
+				{reportState?.status === 'missing' ? <p role="status">{REPORT_COPY.missing}</p>
+					: reportState?.status !== 'present' ? <p role="status">{REPORT_COPY.unavailable}</p> : <>
+						<p role="status">{report!.status === 'closed' ? REPORT_COPY.closed : REPORT_COPY.draft}</p>
+						<EndodonticsTreatmentReportFields content={report!.content} editable={false} />
+						{closeError && <p role="alert">No se pudo confirmar el cierre. Actualizá la página para consultar el estado; no repetimos el envío automáticamente.</p>}
+						{canClose && <form method="POST" action={closeHref}>
+							<input type="hidden" name="id" value={draft.id} />
+							<input type="hidden" name="expected_version" value={report!.version} />
+							<input type="hidden" name="expected_draft_version" value={draft.version} />
+							<label><input type="checkbox" name="irreversible_confirmed" value="on" required /> Confirmo que revisé el informe. El cierre es irreversible, bloquea el informe y el diagnóstico; no se puede reabrir ni firmar.</label>
+							<button type="submit">Cerrar informe de tratamiento</button>
+						</form>}
+					</>}
+			</section>
+			{report && <section aria-labelledby="visits-title">
+				<h2 id="visits-title">Visitas</h2>
+				{approvedNoticeVisible(approvedParam, visits) && <p role="status">{VISIT_COPY.approved}</p>}
+				{approveError && <p role="alert">{approveError}</p>}
+				{visitRows === null ? <p role="alert">{VISIT_COPY.unavailable}</p>
+					: visitRows.length === 0 ? <p role="status">{VISIT_COPY.empty}</p>
+					: <ol class="visit-list">
+						{visitRows.map((visit) => <li>
+							<p><strong>Sesión: {formatDateOnlyLong(visit.session_date)}</strong></p>
+							<ul>{visit.interventions.map((row) => <li>Pieza {row.tooth}: {row.treatment}</li>)}</ul>
+							{visit.teacher_approval ? <p>Visto bueno · <time datetime={visit.teacher_approval.approved_at}>{approvedAtLabel(visit.teacher_approval.approved_at)}</time></p>
+								: report.status === 'closed' ? <p>{VISIT_COPY.pendingClosed}</p>
+								: <>
+									<p>{VISIT_COPY.pending}</p>
+									{canApprove && <form method="POST" action={approveHref}>
+										<input type="hidden" name="id" value={draft.id} />
+										<input type="hidden" name="attendance_id" value={visit.id} />
+										<p>{VISIT_COPY.warning}</p>
+										<button type="submit">{VISIT_COPY.button}</button>
+									</form>}
+								</>}
+						</li>)}
+					</ol>}
+			</section>}
+			{report && dischargeError && <p role="alert">{dischargeError}</p>}
+			{report?.status === 'closed' && <section aria-labelledby="discharge-title">
+				<h2 id="discharge-title">Alta y seguimiento</h2>
+				{dischargeNoticeVisible(dischargeSavedParam, discharge) && <p role="status">{DISCHARGE_COPY.saved}</p>}
+				{!discharge || discharge.status === 'unavailable' ? <p role="alert">{DISCHARGE_COPY.unavailable}</p>
+					: discharge.value ? <div>
+						<p>Fecha de alta: <time datetime={discharge.value.discharge_date}>{formatDateOnlyLong(discharge.value.discharge_date)}</time></p>
+						<p>Fecha de retorno: {discharge.value.return_date ? formatDateOnlyLong(discharge.value.return_date) : 'Sin retorno programado'}</p>
+						{returnDaysCopy(discharge.value) && <p>{returnDaysCopy(discharge.value)}</p>}
+					</div>
+					: canRecordDischarge ? <form method="POST" action={dischargeHref}>
+						<input type="hidden" name="id" value={draft.id} />
+						<p>{DISCHARGE_COPY.note}</p>
+						<label>Fecha de alta <input type="date" name="discharge_date" required /></label>
+						<label>Fecha de retorno (opcional) <input type="date" name="return_date" /></label>
+						<button type="submit">{DISCHARGE_COPY.button}</button>
+					</form>
+					: <p>{DISCHARGE_COPY.none}</p>}
+			</section>}
+		</>}
+	</main>
+</Layout>
+
+<style>
+	.clinical-page { max-width: 58rem; margin: 0 auto; padding: 1.5rem 0 3rem; color: var(--ink); }
+	.eyebrow a { color: var(--rust-deep); text-decoration: underline; }
+	.notice, section { margin: 1rem 0; padding: 1rem; border: 1px solid var(--line); border-radius: 0.65rem; background: var(--paper); }
+</style>

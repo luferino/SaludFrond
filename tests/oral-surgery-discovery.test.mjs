@@ -151,13 +151,17 @@ async function renderAssignment(options = {}) {
  const clinicalCalls = [];
  const evaluationContexts = [];
  const cookies = { get: (name) => name === 'session' ? { value: 'token' } : undefined };
+ const url = new URL(options.url ?? 'https://fixture.invalid/my-patients/17?limit=50&offset=0');
  const Astro = {
-  params: { assignmentId: '17' }, cookies, url: new URL(options.url ?? 'https://fixture.invalid/my-patients/17?limit=50&offset=0'),
+  params: { assignmentId: '17' }, cookies, url, request: new Request(url, { method: options.results ? 'POST' : 'GET' }),
   getActionResult: (action) => options.results?.[action],
   redirect: (url) => `REDIRECT:${url}`, response: { headers: new Headers() },
  };
  const mocks = {
   Layout: null, Fragment: null, ApiError: class ApiError extends Error { constructor(status) { super('api'); this.status = status; } },
+  OdontologyPatientHistory: () => '',
+  parseOdontologyHistoryPage: () => ({ limit: 50, offset: 0 }),
+  listOdontologyPatientHistory: async () => [],
   actions: { createKinesiologyEvaluation: 'kinesiology', createOralSurgeryDraft: 'oral-surgery' }, isInputError: () => false,
   decodeJwt: () => ({ sub: teacherId, role: 'student', permissions: options.permissions ?? [] }),
   parseAssignmentPagination: () => ({ limit: 50, offset: 0 }),

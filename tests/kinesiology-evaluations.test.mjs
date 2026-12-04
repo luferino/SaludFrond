@@ -117,6 +117,13 @@ async function evaluate(path, options = {}) {
      '../pods/hygiene-preventive-draft/actions/consent': ['handleDeclareHygieneConsent'],
      '../pods/hygiene-preventive-draft/actions/procedures': ['handleCreateHygieneProcedure', 'handleUpdateHygieneProcedure', 'handleDeleteHygieneProcedure'],
      '../pods/hygiene-preventive-draft/actions/approval': ['handleApproveHygieneProcedure'],
+     '../pods/endodontics-draft/actions/create': ['handleCreateEndodonticsDraft'],
+     '../pods/endodontics-draft/actions/save': ['handleSaveEndodonticsNativeForm'],
+     '../pods/endodontics-draft/actions/save-treatment-report': ['handleSaveEndodonticsTreatmentReport'],
+     '../pods/endodontics-draft/actions/close-treatment-report': ['handleCloseEndodonticsTreatmentReport'],
+     '../pods/endodontics-draft/actions/create-attendance': ['handleCreateEndodonticsAttendance'],
+     '../pods/endodontics-draft/actions/approve-attendance': ['handleApproveEndodonticsAttendance'],
+     '../pods/endodontics-draft/actions/create-discharge': ['handleCreateEndodonticsDischarge'],
     };
     return new vm.SyntheticModule(exports[specifier], function () { for (const n of exports[specifier]) this.setExport(n, ['ORAL_SURGERY_FORM_FIELDS', 'OPERATIVE_REPORT_FORM_FIELDS', 'PRACTICAL_EVALUATION_FORM_FIELDS', 'HYGIENE_FORM_FIELDS', 'HYGIENE_MARK_FIELDS'].includes(n) ? [] : () => undefined); }, { context: sandbox });
    }
@@ -164,7 +171,8 @@ async function evaluatePageFrontmatter(path, options = {}) {
    cookies: { get: () => ({ value: 'token' }) },
    getActionResult: (name) => name === submitAction ? options.submitResult : name === amendAction ? options.amendResult : name === oralSurgeryAction ? options.oralSurgeryResult : options.actionResult,
    redirect: (href) => ({ redirect: href }),
-   request: { clone: () => ({ formData: async () => new FormData() }) },
+   request: { method: 'GET', clone: () => ({ formData: async () => new FormData() }) },
+   response: { headers: new Headers() },
   },
   ApiError: FakeApiError,
   listAssignedPatients: options.listAssignedPatients ?? (async () => ({ items: [assignment()], limit: 50, offset: 0 })),

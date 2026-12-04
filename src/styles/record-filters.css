@@ -1,0 +1,61 @@
+/* Shared only by forms that opt into the record-filter layout. */
+form.record-filters {
+ display: flex;
+ flex-wrap: wrap;
+ align-items: end;
+ gap: 0.75rem 1rem;
+ min-inline-size: 0;
+ margin-block: 1rem 1.5rem;
+ padding: clamp(0.85rem, 2.5vw, 1.25rem);
+ border: 1px solid var(--line);
+ border-radius: 0 12px 12px 12px;
+ background: var(--paper);
+}
+
+.record-filters--selection { border-inline-start: 4px solid var(--sage); }
+
+.record-filters > label {
+ display: grid;
+ flex: 1 1 10rem;
+ gap: 0.35rem;
+ min-inline-size: 0;
+ color: var(--ink);
+ font-size: 0.9rem;
+ font-weight: 600;
+}
+
+.record-filters > label > :is(input, select), .record-filters > button {
+ box-sizing: border-box;
+ min-block-size: 2.75rem;
+ max-inline-size: 100%;
+ padding: 0.55rem 0.75rem;
+ border: 1px solid var(--field-line);
+ border-radius: 5px;
+ font: inherit;
+}
+
+.record-filters > label > :is(input, select) {
+ inline-size: 100%;
+ min-inline-size: 0;
+ background: var(--field);
+ color: var(--ink);
+ font-weight: 400;
+}
+
+.record-filters > button {
+ border-color: var(--rust-deep);
+ background: var(--rust-deep);
+ color: white;
+ font-weight: 600;
+ cursor: pointer;
+}
+
+.record-filters > button:hover { background: var(--ink); }
+.record-filters :is(input, select, button):focus-visible {
+ outline: 2px solid var(--rust-deep);
+ outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+ .record-filters > :is(label, button) { flex: 1 1 100%; }
+}

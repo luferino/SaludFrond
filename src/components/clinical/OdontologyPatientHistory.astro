@@ -1,0 +1,35 @@
+---
+import type { OdontologyHistoryItem } from '../../pods/odontology-patient-history/api';
+
+interface Props {
+	items: OdontologyHistoryItem[];
+	state: 'ready' | 'empty' | 'invalid' | 'forbidden' | 'error';
+	previousHref?: string;
+	nextHref?: string;
+	links?: Record<string, string>;
+}
+const { items, state, previousHref, nextHref, links = {} } = Astro.props;
+const kindLabel = (kind: OdontologyHistoryItem['kind']) => kind === 'oral_surgery' ? 'Cirugía Oral I' : kind === 'endodontics' ? 'Endodoncia' : 'Higiene II';
+const stateLabel = (item: OdontologyHistoryItem) => item.kind === 'endodontics'
+	? item.status === 'discharged' ? 'Informe cerrado · Alta registrada' : 'Informe cerrado · Sin alta'
+	: item.kind === 'oral_surgery' ? 'Informe operatorio cerrado' : 'Procedimiento aprobado';
+const message = state === 'empty' ? 'No hay registros finalizados visibles.'
+	: state === 'invalid' ? 'Los parámetros del historial no son válidos.'
+	: state === 'forbidden' ? 'No tenés permiso para consultar el historial odontológico.'
+	: state === 'error' ? 'No se pudo cargar el historial odontológico. Intentá más tarde.' : '';
+---
+<section aria-labelledby="odontology-history-title">
+	<h2 id="odontology-history-title">Historial de Odontología</h2>
+	{message && <p role={state === 'forbidden' || state === 'error' ? 'alert' : 'status'}>{message}</p>}
+	{state === 'ready' && <ol>
+		{items.map((item) => <li>
+			<time datetime={item.finalized_at}>{new Date(item.finalized_at).toLocaleDateString('es')}</time>
+			<span> · {kindLabel(item.kind)} · {stateLabel(item)}</span>
+			{links[`${item.kind}:${item.draft_id}`] && <span> · <a href={links[`${item.kind}:${item.draft_id}`]}>Abrir ficha</a></span>}
+		</li>)}
+	</ol>}
+	{(previousHref || nextHref) && <nav aria-label="Paginación del historial de Odontología">
+		{previousHref && <a href={previousHref}>Anterior</a>}
+		{nextHref && <a href={nextHref}>Siguiente</a>}
+	</nav>}
+</section>

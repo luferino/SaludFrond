@@ -1,4 +1,5 @@
 ---
+import '../styles/record-filters.css';
 export const prerender = false;
 import Layout from '../layouts/Layout.astro';
 import { ApiError } from '../shared/apiClient';
@@ -12,6 +13,9 @@ import { listOralSurgeryDrafts, type OralSurgeryDraft } from '../pods/oral-surge
 import { isOralSurgeryContext, listOralSurgeryContexts } from '../pods/oral-surgery-draft/discovery';
 import { listHygieneDrafts, type HygieneDraft } from '../pods/hygiene-preventive-draft/api';
 import { isHygieneContext, listHygieneContexts } from '../pods/hygiene-preventive-draft/discovery';
+import { listEndodonticsContexts, listEndodonticsDrafts, type EndodonticsDraft } from '../pods/endodontics-draft/api';
+import OdontologyPatientHistory from '../components/clinical/OdontologyPatientHistory.astro';
+import { listOdontologyPatientHistory, parseOdontologyHistoryPage, type OdontologyHistoryItem } from '../pods/odontology-patient-history/api';
 Astro.response.headers.set('Cache-Control', 'no-store');
 const allowed = teacherGrant(Astro.cookies, 'patient-assignments:read') && teacherGrant(Astro.cookies, 'kinesiology-evaluations:read');
 let pagination = { limit: 50, offset: 0 };
@@ -132,17 +136,65 @@ try {
  if (failure instanceof ApiError && failure.status === 401) return Astro.redirect('/auth/login?returnTo=%2Fteacher-clinical');
  error = failure instanceof ApiError && failure.status === 403 ? 'No tenés permiso vigente para consultar este contexto.' : 'No se pudo cargar el acceso clínico. No se muestra una lista vacía porque la consulta falló.';
 }
+// Endodontics is read apart from the page's other reads: its discovery or list failure changes only its own section. Discovery
+// is the exact subject/group match; a forbidden or empty discovery hides the section (it is neither a failure nor a context).
+let endodonticsVisible = false;
+let endodonticsError = false;
+let endodonticsDrafts: EndodonticsDraft[] = [];
+let selectedEndodonticsEnabled = false;
+let historyItems: OdontologyHistoryItem[] = [];
+let historyState: 'ready' | 'empty' | 'invalid' | 'forbidden' | 'error' = 'ready';
+let historyPage = { limit: 50, offset: 0 };
+if (allowed && teacherGrant(Astro.cookies, 'endodontics-drafts:read')) {
+ try {
+  const contexts = await listEndodonticsContexts(Astro.cookies);
+  if (contexts.status === 'ok' && contexts.items.length) {
+   endodonticsVisible = true;
+   selectedEndodonticsEnabled = !!selected && contexts.items.some((pair) => pair.subject_id === selected!.subject_id && pair.academic_group_id === selected!.academic_group_id);
+   const drafts = await listEndodonticsDrafts(Astro.cookies);
+   endodonticsDrafts = drafts.filter((draft) => contexts.items.some((pair) => pair.subject_id === draft.origin_subject_id && pair.academic_group_id === draft.origin_group_id));
+  }
+ } catch (failure) {
+  if (failure instanceof ApiError && failure.status === 401) return Astro.redirect('/auth/login?returnTo=%2Fteacher-clinical');
+  endodonticsVisible = true;
+  endodonticsError = true;
+ }
+}
 // Submitted values are shown as typed, so an invalid filter stays editable in the form.
 if (selected && !error) {
  try { originNames = await loadOriginNames([...crossEvaluations, ...crossEvolutions], Astro.cookies); }
  catch (failure) { if (failure instanceof ApiError && failure.status === 401) return Astro.redirect('/auth/login?returnTo=%2Fteacher-clinical'); }
 }
+const listCarrier = assignmentListCarrier({ ...pagination, filters });
+const clinicalCarrier = clinicalFilterCarrier(searchParams);
+const historyClinicalCarrier = filterError ? {} : clinicalCarrier;
+const showHistory = Astro.request.method === 'GET' && allowed && !!selected && !error && (oralSurgeryEnabled || hygieneEnabled || selectedEndodonticsEnabled);
+if (showHistory && selected) {
+ try { historyPage = parseOdontologyHistoryPage(searchParams); }
+ catch { historyState = 'invalid'; }
+ if (historyState !== 'invalid') {
+  try {
+   historyItems = await listOdontologyPatientHistory(selected.patient_id, Astro.cookies, historyPage);
+   historyState = historyItems.length ? 'ready' : 'empty';
+  } catch (failure) {
+   if (failure instanceof ApiError && failure.status === 401) return Astro.redirect('/auth/login?returnTo=%2Fteacher-clinical');
+   historyState = failure instanceof ApiError && failure.status === 403 ? 'forbidden' : failure instanceof ApiError && failure.status === 400 ? 'invalid' : 'error';
+  }
+ }
+}
+const historyLinks: Record<string, string> = {};
+if (showHistory && selected) for (const item of historyItems) {
+ if (item.kind === 'oral_surgery' && oralSurgeryEnabled && oralSurgeryDrafts.some((draft) => draft.id === item.draft_id && draft.patient_id === selected.patient_id && draft.origin_subject_id === selected.subject_id && draft.origin_group_id === selected.academic_group_id)) historyLinks[`oral_surgery:${item.draft_id}`] = `/teacher-clinical/oral-surgery/${item.draft_id}?${new URLSearchParams({ patient_id: selected.patient_id, subject_id: selected.subject_id, academic_group_id: selected.academic_group_id, assignment_id: selected.id, ...listCarrier, ...historyClinicalCarrier })}`;
+ if (item.kind === 'hygiene_procedure' && hygieneEnabled && hygieneDrafts.some((draft) => draft.id === item.draft_id && draft.patient_id === selected.patient_id && draft.origin_subject_id === selected.subject_id && draft.origin_group_id === selected.academic_group_id)) historyLinks[`hygiene_procedure:${item.draft_id}`] = `/teacher-clinical/hygiene-preventive/${item.draft_id}?${new URLSearchParams({ patient_id: selected.patient_id, subject_id: selected.subject_id, academic_group_id: selected.academic_group_id, assignment_id: selected.id, ...listCarrier })}`;
+ if (item.kind === 'endodontics' && selectedEndodonticsEnabled && endodonticsDrafts.some((draft) => draft.id === item.draft_id && draft.patient_id === selected.patient_id && draft.origin_subject_id === selected.subject_id && draft.origin_group_id === selected.academic_group_id)) historyLinks[`endodontics:${item.draft_id}`] = `/teacher-clinical/endodontics/${item.draft_id}`;
+}
+const historyHref = (offset: number) => `${Astro.url.pathname}?${new URLSearchParams({ assignment_id: selected!.id, limit: String(pagination.limit), offset: String(pagination.offset), ...filters, ...historyClinicalCarrier, history_limit: String(historyPage.limit), history_offset: String(offset) })}`;
+const historyPreviousHref = showHistory && historyPage.offset > 0 ? historyHref(Math.max(0, historyPage.offset - historyPage.limit)) : undefined;
+const historyNextHref = showHistory && historyItems.length === historyPage.limit && historyPage.offset + historyPage.limit <= 2_147_483_647 ? historyHref(historyPage.offset + historyPage.limit) : undefined;
 const shownFilters = { status: searchParams.get('status') ?? '', date_from: searchParams.get('date_from') ?? '', date_to: searchParams.get('date_to') ?? '', evaluation_id: searchParams.get('evaluation_id') ?? '' };
 const link = (offset: number) => { const params = new URLSearchParams({limit:String(pagination.limit),offset:String(offset)}); for (const [key,value] of Object.entries(filters)) if (value) params.set(key,value); return `/teacher-clinical?${params}`; };
 const previous = pagination.offset > 0 ? Math.max(0, pagination.offset - pagination.limit) : null;
 const next = patients.length === pagination.limit && pagination.offset + pagination.limit <= 10000 ? pagination.offset + pagination.limit : null;
-const listCarrier = assignmentListCarrier({ ...pagination, filters });
-const clinicalCarrier = clinicalFilterCarrier(searchParams);
 ---
 <Layout>
  <main>
@@ -151,15 +203,15 @@ const clinicalCarrier = clinicalFilterCarrier(searchParams);
   {!allowed ? <p role="alert">No tenés permiso para consultar el acceso clínico docente.</p> : <>
    {error && <p role="alert">{error}</p>}
    {filterError && <p role="alert">{filterError}</p>}
-   <form method="GET" aria-label="Filtrar asignaciones">
-    <label for="filter-patient">Paciente</label><input id="filter-patient" name="patient_id" value={filters.patient_id ?? ''} />
-    <label for="filter-student">Estudiante</label><input id="filter-student" name="student_id" value={filters.student_id ?? ''} />
-    <label for="filter-subject">Asignatura</label><input id="filter-subject" name="subject_id" value={filters.subject_id ?? ''} />
-    <label for="filter-group">Grupo académico</label><input id="filter-group" name="academic_group_id" value={filters.academic_group_id ?? ''} />
+   <form method="GET" aria-label="Filtrar asignaciones" class="record-filters">
+    <label for="filter-patient">Paciente<input id="filter-patient" name="patient_id" value={filters.patient_id ?? ''} /></label>
+    <label for="filter-student">Estudiante<input id="filter-student" name="student_id" value={filters.student_id ?? ''} /></label>
+    <label for="filter-subject">Asignatura<input id="filter-subject" name="subject_id" value={filters.subject_id ?? ''} /></label>
+    <label for="filter-group">Grupo académico<input id="filter-group" name="academic_group_id" value={filters.academic_group_id ?? ''} /></label>
     <input type="hidden" name="limit" value={pagination.limit} /><input type="hidden" name="offset" value="0" /><button type="submit">Filtrar</button>
    </form>
    {!error && !patients.length && <p>No hay pacientes asignados disponibles en esta página de tus contextos docentes.</p>}
-   {patients.length > 0 && <form method="GET">
+   {patients.length > 0 && <form method="GET" class="record-filters record-filters--selection">
     <input type="hidden" name="limit" value={pagination.limit} />
     <input type="hidden" name="offset" value={pagination.offset} />
     {Object.entries(filters).map(([key,value]) => <input type="hidden" name={key} value={value} />)}
@@ -171,18 +223,28 @@ const clinicalCarrier = clinicalFilterCarrier(searchParams);
     </label>
     <button type="submit">Consultar fichas</button>
    </form>}
+   {showHistory && <OdontologyPatientHistory items={historyItems} state={historyState} links={historyLinks} previousHref={historyPreviousHref} nextHref={historyNextHref} />}
    {!error && (previous !== null || next !== null) && <nav aria-label="Paginación de asignaciones">
     {previous !== null && <a href={link(previous)}>Anterior</a>}
     {next !== null && <a href={link(next)}>Siguiente</a>}
    </nav>}
-   {selected && !error && !oralSurgeryEnabled && !hygieneEnabled && <form method="GET" class="clinical-filters" aria-label="Filtrar listas clínicas">
+   {endodonticsVisible && <section aria-labelledby="endodontics-records-title">
+    <h2 id="endodontics-records-title">Borradores de Endodoncia de tus contextos docentes</h2>
+    <p>Muestra los borradores más recientes, con un máximo de 50 entre los visibles para tu cuenta. Puede no incluir todos los borradores de tus contextos.</p>
+    {endodonticsError ? <p role="alert">No se pudieron cargar los borradores de Endodoncia. Probá de nuevo más tarde.</p>
+     : endodonticsDrafts.length ? <ul>{endodonticsDrafts.map((draft) => <li>
+      <a href={`/teacher-clinical/endodontics/${draft.id}`}>Abrir borrador de Endodoncia · versión {draft.version}</a>
+     </li>)}</ul>
+     : <p>No hay borradores de Endodoncia en esta lista reciente.</p>}
+   </section>}
+   {selected && !error && !oralSurgeryEnabled && !hygieneEnabled && <form method="GET" class="clinical-filters record-filters" aria-label="Filtrar listas clínicas">
     <input type="hidden" name="assignment_id" value={selected.id} /><input type="hidden" name="limit" value={pagination.limit} /><input type="hidden" name="offset" value={pagination.offset} />{Object.entries(filters).map(([key,value]) => <input type="hidden" name={key} value={value} />)}
-    <label for="clinical-status">Estado</label><select id="clinical-status" name="status"><option value="">Todos</option><option value="draft" selected={shownFilters.status === 'draft'}>Borrador</option><option value="submitted" selected={shownFilters.status === 'submitted'}>Enviada</option><option value="validated" selected={shownFilters.status === 'validated'}>Validada</option></select>
-    <label for="clinical-date-from">Desde</label><input id="clinical-date-from" type="date" name="date_from" value={shownFilters.date_from} /><label for="clinical-date-to">Hasta</label><input id="clinical-date-to" type="date" name="date_to" value={shownFilters.date_to} /><label for="evolution-evaluation">Evaluación</label><input id="evolution-evaluation" name="evaluation_id" inputmode="numeric" value={shownFilters.evaluation_id} /><button type="submit">Aplicar filtros clínicos</button>
+    <label for="clinical-status">Estado<select id="clinical-status" name="status"><option value="">Todos</option><option value="draft" selected={shownFilters.status === 'draft'}>Borrador</option><option value="submitted" selected={shownFilters.status === 'submitted'}>Enviada</option><option value="validated" selected={shownFilters.status === 'validated'}>Validada</option></select></label>
+    <label for="clinical-date-from">Desde<input id="clinical-date-from" type="date" name="date_from" value={shownFilters.date_from} /></label><label for="clinical-date-to">Hasta<input id="clinical-date-to" type="date" name="date_to" value={shownFilters.date_to} /></label><label for="evolution-evaluation">Evaluación<input id="evolution-evaluation" name="evaluation_id" inputmode="numeric" value={shownFilters.evaluation_id} /></label><button type="submit">Aplicar filtros clínicos</button>
    </form>}
-   {selected && !error && oralSurgeryEnabled && <form method="GET" class="clinical-filters" aria-label="Filtrar borradores de Cirugía Oral">
+   {selected && !error && oralSurgeryEnabled && <form method="GET" class="clinical-filters record-filters" aria-label="Filtrar borradores de Cirugía Oral">
     <input type="hidden" name="assignment_id" value={selected.id} /><input type="hidden" name="limit" value={pagination.limit} /><input type="hidden" name="offset" value={pagination.offset} />{Object.entries(filters).map(([key,value]) => <input type="hidden" name={key} value={value} />)}
-    <label for="clinical-date-from">Desde</label><input id="clinical-date-from" type="date" name="date_from" value={shownFilters.date_from} /><label for="clinical-date-to">Hasta</label><input id="clinical-date-to" type="date" name="date_to" value={shownFilters.date_to} /><button type="submit">Aplicar filtros de fecha</button>
+    <label for="clinical-date-from">Desde<input id="clinical-date-from" type="date" name="date_from" value={shownFilters.date_from} /></label><label for="clinical-date-to">Hasta<input id="clinical-date-to" type="date" name="date_to" value={shownFilters.date_to} /></label><button type="submit">Aplicar filtros de fecha</button>
    </form>}
    {selected && !error && !filterError && oralSurgeryEnabled && <section aria-labelledby="oral-records-title">
     <h2 id="oral-records-title">Borradores de Cirugía Oral I de {selected.apellidos}, {selected.nombres}</h2>
@@ -233,11 +295,7 @@ const clinicalCarrier = clinicalFilterCarrier(searchParams);
 </Layout>
 <style>
  main { max-width: 64rem; margin: auto; overflow-wrap: anywhere; }
- form, section, [role="alert"] { padding: 1rem; margin: 1rem 0; border: 1px solid var(--line); background: var(--paper); border-radius: .65rem; }
- label { display: grid; gap: .5rem; }
- select { max-width: 100%; padding: .65rem; background: var(--field); color: var(--ink); border: 1px solid var(--field-line); }
- button { margin-top: 1rem; padding: .6rem 1rem; background: var(--rust); color: white; border: 1px solid var(--rust-deep); border-radius: .4rem; }
+ section, [role="alert"] { padding: 1rem; margin: 1rem 0; border: 1px solid var(--line); background: var(--paper); border-radius: .65rem; }
  a { color: var(--rust-deep); text-decoration: underline; }
  nav { display: flex; gap: 1.5rem; } li { padding: .5rem 0; }
- .clinical-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .5rem; }
 </style>

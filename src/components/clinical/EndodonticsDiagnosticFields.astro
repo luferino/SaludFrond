@@ -1,0 +1,180 @@
+---
+import { createEndodonticsEditorFieldDescriptors, type EditorFieldDescriptor } from '../../pods/endodontics-draft/editor-content';
+import { ENDODONTICS_FORM_MARKER, ENDODONTICS_FORM_VERSION } from '../../pods/endodontics-draft/editor-form';
+
+// Diagnostic fields (T10). Presentation only: values come from the parent's authorized `content` snapshot and nothing here
+// stores, logs or sends them. Controls are plain native fields; `diffEndodonticsNativeForm` reads them back against that same
+// snapshot, so an untouched control sends no change and typing or choosing a control is the change. The parent form owns
+// submission and authorization.
+interface Props {
+	content?: Record<string, unknown>;
+	editable?: boolean;
+}
+const { content, editable = true } = Astro.props;
+const fields = createEndodonticsEditorFieldDescriptors();
+
+// Provisional Spanish labels: pending clinical review (see docs/endodontics-diagnostic.md).
+const GROUPS: [string, string][] = [
+	['general', 'Pieza, diagnóstico y plan'],
+	['complaint', 'Motivo de consulta'],
+	['pain', 'Dolor'],
+	['patient_history', 'Historia médica'],
+	['examination', 'Examen clínico'],
+	['vitality', 'Pruebas de vitalidad'],
+	['radiography', 'Radiografía'],
+];
+const SYSTEMS: Record<string, string> = {
+	cardiovascular: 'Cardiovascular', hematologic: 'Hematológico', neurologic: 'Neurológico', respiratory: 'Respiratorio',
+	gastrointestinal: 'Gastrointestinal', endocrine: 'Endocrino', urinary: 'Urinario', musculoskeletal: 'Musculoesquelético',
+	eye_ear_nose_throat: 'Ojos, oídos, nariz y garganta', social: 'Social', infectious: 'Infeccioso',
+};
+const LABELS: Record<string, string> = {
+	tooth_or_region: 'Pieza o región', diagnosis_other_text: 'Otro diagnóstico (texto)', plan_other_text: 'Otro plan (texto)',
+	probable_diagnosis: 'Diagnóstico probable', proposed_plan: 'Plan propuesto',
+	'complaint.chief_complaint': 'Motivo de consulta', 'complaint.reason_for_treatment': 'Motivo del tratamiento',
+	'complaint.pain_location': 'Localización del dolor', 'complaint.onset': 'Inicio', 'complaint.provoking_factor': 'Factor desencadenante',
+	'complaint.relieving_factor': 'Factor calmante', 'complaint.frequency': 'Frecuencia', 'complaint.time_since_onset': 'Tiempo desde el inicio',
+	'complaint.expectations': 'Expectativas', 'complaint.prior_anesthesia_reaction': 'Reacción previa a la anestesia',
+	'complaint.treatment_trauma': 'Trauma durante el tratamiento', 'complaint.prior_endodontic_treatment': 'Tratamiento endodóntico previo',
+	'complaint.dental_trauma': 'Traumatismo dental',
+	'pain.location': 'Localización', 'pain.onset': 'Inicio', 'pain.provoking_factor': 'Factor desencadenante', 'pain.relieving_factor': 'Factor calmante',
+	'pain.frequency': 'Frecuencia', 'pain.time_since_onset': 'Tiempo desde el inicio', 'pain.intensity': 'Intensidad (0 a 10)',
+	'pain.distribution': 'Distribución', 'pain.trigger': 'Disparador', 'pain.duration': 'Duración', 'pain.pattern': 'Patrón',
+	'patient_history.current_treatment': 'Tratamiento médico actual', 'patient_history.medication': 'Medicación',
+	'patient_history.medication_allergy': 'Alergia a medicamentos', 'patient_history.recent_hospitalization': 'Internación reciente',
+	'patient_history.previous_operation': 'Cirugía previa', 'patient_history.responsible_physician': 'Médico responsable',
+	'patient_history.physician_phone': 'Teléfono del médico', 'patient_history.general_health': 'Estado general de salud',
+	'patient_history.current_treatment_reason': 'Motivo del tratamiento actual', 'patient_history.medication_name_reason': 'Medicación: nombre y motivo',
+	'patient_history.allergy_detail': 'Detalle de alergia', 'patient_history.hospitalization_reason': 'Motivo de internación',
+	'patient_history.last_medical_exam': 'Último control médico', 'patient_history.blood_pressure': 'Presión arterial',
+	'patient_history.operation_reason': 'Motivo de cirugía previa', 'patient_history.smoking_years': 'Años de tabaquismo',
+	'patient_history.cigarettes_per_day': 'Cigarrillos por día', 'patient_history.alcohol_type': 'Tipo de alcohol',
+	'patient_history.alcohol_amount_per_day': 'Cantidad de alcohol por día', 'patient_history.other_habits': 'Otros hábitos',
+	'patient_history.drugs_type': 'Tipo de drogas', 'patient_history.drug_dependency': 'Dependencia de drogas',
+	...Object.fromEntries(Object.entries(SYSTEMS).flatMap(([key, name]) => [
+		[`patient_history.${key}`, name], [`patient_history.${key}_detail`, `Detalle ${name.toLowerCase()}`],
+	])),
+	'examination.protective_material': 'Material protector', 'examination.trauma': 'Trauma',
+	'examination.periodontal_pocket': 'Bolsa periodontal', 'examination.coronal_palpation': 'Palpación coronaria',
+	'examination.periapical_palpation': 'Palpación periapical', 'examination.coronal_percussion': 'Percusión coronaria',
+	'examination.periapical_percussion': 'Percusión periapical', 'examination.vertical_mobility': 'Movilidad vertical',
+	'examination.horizontal_mobility': 'Movilidad horizontal', 'examination.atm_pain': 'Dolor de ATM',
+	'examination.mouth_opening_pain': 'Dolor al abrir la boca', 'examination.midline_deviation': 'Desviación de la línea media',
+	'examination.protective_material_type': 'Tipo de material protector', 'examination.pocket_depth': 'Profundidad de bolsa',
+	'examination.observations': 'Observaciones del examen', 'examination.tooth_structure': 'Estructura dentaria', 'examination.color': 'Color',
+	'examination.caries_depth': 'Profundidad de caries', 'examination.restorative_material': 'Material de restauración',
+	'examination.hygiene': 'Higiene', 'examination.edema_evolution': 'Evolución del edema', 'examination.edema': 'Edema',
+	'examination.fistula': 'Fístula', 'examination.wear': 'Desgaste',
+	'vitality.cavity_test': 'Prueba de cavidad', 'vitality.anesthesia_test': 'Prueba de anestesia', 'vitality.observations': 'Observaciones de vitalidad',
+	'vitality.cold': 'Frío', 'vitality.heat': 'Calor', 'vitality.electric': 'Eléctrico',
+	'radiography.notes': 'Notas radiográficas', 'radiography.chamber': 'Cámara pulpar', 'radiography.canals': 'Conductos', 'radiography.periapical': 'Periapical',
+};
+const RELIEF_STIMULUS = { relief: 'Alivio', stimulus: 'Estímulo' };
+const OPTIONS: Record<string, Record<string, string>> = {
+	'pain.distribution': { localized: 'Localizado', diffuse: 'Difuso' },
+	'pain.trigger': { provoked: 'Provocado', spontaneous: 'Espontáneo' },
+	'pain.duration': { short: 'Corto', long: 'Largo' },
+	'pain.pattern': { intermittent: 'Intermitente', continuous: 'Continuo' },
+	'examination.tooth_structure': { intact: 'Intacta', decayed: 'Cariada', restored: 'Restaurada', fractured: 'Fracturada' },
+	'examination.color': { normal: 'Normal', modified: 'Modificado' },
+	'examination.caries_depth': { shallow: 'Superficial', medium: 'Media', deep: 'Profunda' },
+	'examination.restorative_material': { amalgam: 'Amalgama', resin: 'Resina', other: 'Otro' },
+	'examination.hygiene': { good: 'Buena', regular: 'Regular', poor: 'Mala' },
+	'examination.edema_evolution': { evolving: 'En evolución', absent: 'Ausente', evolved: 'Evolucionado' },
+	'examination.edema': { local: 'Local', diffuse: 'Difuso', mucosal: 'Mucoso', cutaneous: 'Cutáneo' },
+	'examination.fistula': { intraoral: 'Intraoral', extraoral: 'Extraoral' },
+	'examination.wear': { erosion: 'Erosión', abrasion: 'Abrasión', attrition: 'Atrición' },
+	'vitality.cold': RELIEF_STIMULUS, 'vitality.heat': RELIEF_STIMULUS, 'vitality.electric': RELIEF_STIMULUS,
+	'radiography.chamber': { normal_wide: 'Normal o amplia', narrow: 'Estrecha', calcified: 'Calcificada', calculus: 'Cálculo', filled: 'Rellena', decayed: 'Cariada', absent: 'Ausente', destroyed: 'Destruida' },
+	'radiography.canals': { normal_wide: 'Normales o amplios', narrow: 'Estrechos', internal_resorption: 'Reabsorción interna', external_resorption: 'Reabsorción externa', fully_filled: 'Totalmente rellenos', partly_filled: 'Parcialmente rellenos', incomplete_rhizogenesis: 'Rizogénesis incompleta', osteosclerosis: 'Osteoesclerosis' },
+	'radiography.periapical': { normal: 'Normal', widened_ligament_space: 'Espacio del ligamento ensanchado', hypercementosis: 'Hipercementosis', periapical_bone_resorption: 'Reabsorción ósea periapical', diffuse_rarefaction: 'Rarefacción difusa', circumscribed_rarefaction: 'Rarefacción circunscrita', condensing_osteitis: 'Osteítis condensante' },
+	probable_diagnosis: {
+		normal_pulp_prosthetic_aesthetic: 'Pulpa normal (protésica/estética)', reversible_pulpitis_pulpal_wound: 'Pulpitis reversible: herida pulpar',
+		reversible_pulpitis_inflammatory: 'Pulpitis reversible inflamatoria', reversible_pulpitis_incipient: 'Pulpitis reversible incipiente',
+		irreversible_pulpitis_acute: 'Pulpitis irreversible aguda', irreversible_pulpitis_acute_abscessed: 'Pulpitis irreversible aguda con absceso',
+		irreversible_pulpitis_chronic_ulcerated: 'Pulpitis irreversible crónica ulcerada', irreversible_pulpitis_hyperplastic: 'Pulpitis irreversible hiperplásica',
+		mortified_pulp_necrosis: 'Necrosis pulpar', mortified_pulp_gangrene: 'Gangrena pulpar', acute_apical_periodontitis: 'Periodontitis apical aguda',
+		acute_dento_alveolar_abscess_initial: 'Absceso dentoalveolar agudo inicial', acute_dento_alveolar_abscess_evolving: 'Absceso dentoalveolar agudo en evolución',
+		acute_dento_alveolar_abscess_evolved: 'Absceso dentoalveolar agudo evolucionado', chronic_abscess_fistula: 'Absceso crónico con fístula',
+		probable_cyst: 'Quiste probable', probable_granuloma: 'Granuloma probable', chronic_process_exacerbation: 'Exacerbación de proceso crónico',
+		apical_scar: 'Cicatriz apical', prior_treatment_failure: 'Fracaso de tratamiento previo', iatrogenesis: 'Iatrogenia', other: 'Otro',
+	},
+	proposed_plan: {
+		deep_caries_treatment: 'Tratamiento de caries profunda', indirect_pulp_protection: 'Protección pulpar indirecta', direct_pulp_protection: 'Protección pulpar directa',
+		intentional_extirpation: 'Extirpación intencional', pulpotomy: 'Pulpotomía', partial_biopulpectomy: 'Biopulpectomía parcial',
+		total_biopulpectomy: 'Biopulpectomía total', necropulpectomy: 'Necropulpectomía', apexogenesis: 'Apexogénesis', apexification: 'Apexificación',
+		retreatment: 'Retratamiento', paraendodontic_surgery: 'Cirugía paraendodóntica', clinical_control: 'Control clínico',
+		radiographic_control: 'Control radiográfico', referral: 'Derivación', other: 'Otro',
+	},
+};
+
+function stored(path: string): { present: boolean; value?: unknown } {
+	const parts = path.split('.');
+	const key = parts.pop() as string;
+	const parent = (parts.length ? content?.[parts[0]] : content) as Record<string, unknown> | undefined;
+	if (!parent || typeof parent !== 'object' || Array.isArray(parent) || !Object.hasOwn(parent, key)) return { present: false };
+	return { present: true, value: parent[key] };
+}
+const storedValue = (field: EditorFieldDescriptor): unknown => stored(field.path).value;
+const textOf = (field: EditorFieldDescriptor): string => { const value = storedValue(field); return typeof value === 'string' ? value : ''; };
+const numberOf = (field: EditorFieldDescriptor): number | undefined => { const value = storedValue(field); return typeof value === 'number' ? value : undefined; };
+const listOf = (field: EditorFieldDescriptor): string[] => { const value = storedValue(field); return Array.isArray(value) ? value.map(String) : []; };
+const enumOf = (field: EditorFieldDescriptor): string => { const value = storedValue(field); return typeof value === 'string' ? value : ''; };
+const idOf = (field: EditorFieldDescriptor): string => `diag-${field.path.replaceAll('.', '-')}`;
+const optionLabel = (field: EditorFieldDescriptor, value: string): string => OPTIONS[field.path]?.[value] ?? value;
+function statusOf(field: EditorFieldDescriptor): string {
+	const { present, value } = stored(field.path);
+	if (!present) return 'Sin dato registrado';
+	if (value === null) return 'Nulo';
+	if (typeof value === 'boolean') return value ? 'Sí' : 'No';
+	if (typeof value === 'number') return String(value);
+	if (typeof value === 'string') return field.kind === 'enum' ? optionLabel(field, value) : value === '' ? 'Vacío' : 'Con texto';
+	if (Array.isArray(value)) return value.length === 0 ? 'Lista vacía' : value.map((item) => optionLabel(field, String(item))).join(' · ');
+	return 'Valor no editable';
+}
+---
+<fieldset class="diagnostic" disabled={!editable}>
+	<legend>Diagnóstico endodóntico</legend>
+	<input type="hidden" name={ENDODONTICS_FORM_MARKER} value={ENDODONTICS_FORM_VERSION} />
+	<p class="hint">Cualquier campo que escribas o cambies se envía con su valor; no hay controles extra. Sin cambios, nada se modifica. «Sin responder» y «Sin elegir» guardan nulo. En listas, desmarcar todas las opciones deja la lista vacía.</p>
+	<p class="hint">El campo de observaciones de control no se edita aquí y se conserva. Las etiquetas en español son provisorias, pendientes de revisión clínica.</p>
+	{GROUPS.map(([group, title]) => <fieldset class="group">
+		<legend>{title}</legend>
+		{fields.filter((field) => field.group === group).map((field) => <div class="field">
+			{field.kind === 'text' && <label class="name" for={idOf(field)}>{LABELS[field.path]}</label>}
+			{field.kind === 'text' && <textarea id={idOf(field)} name={field.path} rows="2">{/^\r?\n/.test(textOf(field)) ? '\n' : ''}{textOf(field)}</textarea>}
+			{field.kind === 'integer' && <label class="name" for={idOf(field)}>{LABELS[field.path]}</label>}
+			{field.kind === 'integer' && <input type="number" id={idOf(field)} name={field.path} min={field.min} max={field.max} step="1" inputmode="numeric" value={numberOf(field)} />}
+			{field.kind === 'enum' && <label class="name" for={idOf(field)}>{LABELS[field.path]}</label>}
+			{field.kind === 'enum' && <select id={idOf(field)} name={field.path}>
+				<option value="" selected={!enumOf(field)}>Sin elegir</option>
+				{(field.options ?? []).map((option) => <option value={option} selected={enumOf(field) === option}>{optionLabel(field, option)}</option>)}
+			</select>}
+			{field.kind === 'answer' && <fieldset class="choice">
+				<legend class="name">{LABELS[field.path]}</legend>
+				<input type="radio" id={`${idOf(field)}-true`} name={field.path} value="true" checked={storedValue(field) === true} /> <label for={`${idOf(field)}-true`}>Sí</label>
+				<input type="radio" id={`${idOf(field)}-false`} name={field.path} value="false" checked={storedValue(field) === false} /> <label for={`${idOf(field)}-false`}>No</label>
+				<input type="radio" id={`${idOf(field)}-null`} name={field.path} value="null" checked={storedValue(field) === null} /> <label for={`${idOf(field)}-null`}>Sin responder</label>
+			</fieldset>}
+			{field.kind === 'list' && <fieldset class="choice">
+				<legend class="name">{LABELS[field.path]}</legend>
+				{(field.options ?? []).map((option) => <span class="option"><input type="checkbox" id={`${idOf(field)}-${option}`} name={field.path} value={option} checked={listOf(field).includes(option)} /> <label for={`${idOf(field)}-${option}`}>{optionLabel(field, option)}</label></span>)}
+			</fieldset>}
+			<p class="current">Valor actual: {statusOf(field)}</p>
+		</div>)}
+	</fieldset>)}
+</fieldset>
+<style>
+	.diagnostic { min-inline-size: 0; max-inline-size: 100%; margin: 0.75rem 0; }
+	.hint { color: var(--muted); font-size: 0.85rem; }
+	.group { min-inline-size: 0; margin: 0.75rem 0; padding: 0.5rem 0.75rem; border: 1px solid var(--field-line); border-radius: 8px; }
+	.group legend { padding: 0 0.25rem; font-weight: 600; }
+	.field { display: grid; gap: 0.3rem; padding: 0.5rem 0; border-block-end: 1px solid var(--field-line); }
+	.name { font-weight: 600; }
+	.choice { min-inline-size: 0; margin: 0; padding: 0; border: 0; display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; align-items: center; }
+	.choice legend { padding: 0; margin-inline-end: 0.5rem; }
+	.option { display: inline-flex; gap: 0.3rem; align-items: center; }
+	.current { margin: 0; color: var(--muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+	textarea { inline-size: 100%; max-inline-size: 40rem; min-block-size: 3rem; resize: vertical; }
+	select, input[type='number'] { inline-size: auto; max-inline-size: 100%; }
+</style>
