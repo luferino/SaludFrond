@@ -43,13 +43,13 @@ async function renderAssignment(options = {}) {
 		redirect: (url) => `REDIRECT:${url}`, response: { headers: new Headers() },
 	};
 	const mocks = {
-		Layout: null, Fragment: null, ApiError: class ApiError extends Error { constructor(status) { super('api'); this.status = status; } },
+		Layout: null, Fragment: null, OdontologyPatientHistory: (_astro, props) => `<section>HISTORY:${props.state}:${props.items.length}:NEXTSTART${props.nextHref ?? ''}:LINKS${Object.values(props.links ?? {}).join('|')}</section>`, ApiError: class ApiError extends Error { constructor(status) { super('api'); this.status = status; } },
 		actions: { createKinesiologyEvaluation: 'kinesiology', createOralSurgeryDraft: 'oral-surgery', createHygieneDraft: 'hygiene' },
 		isInputError: () => false,
 		decodeJwt: () => ({ sub: teacherId, role: 'student', permissions: options.permissions ?? [] }),
 		parseEvolutionListFilters: (params) => Object.fromEntries(['status', 'date_from', 'date_to', 'evaluation_id'].filter((key) => params.has(key) && params.get(key)).map((key) => [key, params.get(key)])),
 		clinicalFilterCarrier: listing.clinicalFilterCarrier,
-		parseAssignmentListCoordinates: (params) => ({ filters: {}, limit: Number(params.get('limit') ?? 50), offset: Number(params.get('offset') ?? 0) }),
+		parseAssignmentListCoordinates: (params) => ({ filters: Object.fromEntries(['patient_id', 'student_id', 'subject_id', 'academic_group_id'].filter((key) => params.has(key)).map((key) => [key, params.get(key)])), limit: Number(params.get('limit') ?? 50), offset: Number(params.get('offset') ?? 0) }),
 		assignmentListCarrier: (coordinates) => Object.fromEntries([['list_limit', String(coordinates.limit)], ['list_offset', String(coordinates.offset)], ...Object.entries(coordinates.filters).map(([key, value]) => [`list_${key}`, value])]),
 		assignmentListQuery: (coordinates) => new URLSearchParams({ limit: String(coordinates.limit), offset: String(coordinates.offset), ...coordinates.filters }).toString(),
 		listAssignedPatients: async () => { requests.push('assignments'); if (options.assignmentsFailure) throw new Error('offline'); return { items: [assignment], limit: 50, offset: 0 }; },
@@ -80,6 +80,8 @@ async function renderAssignment(options = {}) {
 			if (options.hygieneListFailure) throw new Error('offline');
 			return options.hygieneDrafts ?? [];
 		},
+		parseOdontologyHistoryPage: (params) => { if (params.get('history_limit') === 'bad') throw new Error('invalid'); return { limit: Number(params.get('history_limit') ?? 50), offset: Number(params.get('history_offset') ?? 0) }; },
+		listOdontologyPatientHistory: async (patientId, _cookies, page) => { requests.push(`history:${patientId}:${page.limit}:${page.offset}`); if (options.historyStatus) throw new mocks.ApiError(options.historyStatus); return options.historyItems ?? []; },
 		$$createAstro: () => ({}), $$createComponent: (component) => component,
 		$$render: async (strings, ...values) => { let output = ''; for (let i = 0; i < strings.length; i++) output += strings[i] + await html(values[i]); return output; },
 		$$renderComponent: async (_result, _name, component, props, slots) => typeof component === 'function' ? component({ createAstro: () => Astro }, props, slots) : slots?.default?.() ?? '',
@@ -108,6 +110,23 @@ async function html(value) {
 }
 const count = (text, pattern) => (text.match(pattern) ?? []).length;
 
+test('student history requests only after a dental assignment is validated and uses its trusted patient id', async () => {
+ const noDental = await renderAssignment({ permissions: ['hygiene-preventive-drafts:read'], url: 'https://fixture.invalid/my-patients/17?patient_id=99999999-9999-4999-8999-999999999999' });
+ assert.equal(noDental.requests.some((call) => call.startsWith('history:')), false);
+ const dental = await renderAssignment({ permissions: ['hygiene-preventive-drafts:read'], hygieneContexts: [pair()], hygieneDrafts: [hygieneDraft({ id: '81' })], historyItems: [{ kind: 'hygiene_procedure', id: '1', draft_id: '81', status: 'approved', finalized_at: '2026-01-01T00:00:00Z' }, { kind: 'endodontics', id: '2', draft_id: '81', status: 'closed', finalized_at: '2026-01-02T00:00:00Z' }], url: `https://fixture.invalid/my-patients/17?history_limit=2&history_offset=4&limit=7&offset=14&patient_id=${patient}&status=validated&date_from=2026-01-01&untrusted=secret` });
+ assert.ok(dental.requests.includes(`history:${patient}:2:4`));
+ assert.match(dental.html, /HISTORY:ready:2/);
+ assert.match(dental.html, /hygiene-preventive-drafts\/81/);
+ assert.doesNotMatch(dental.html, /endodontics-drafts\/81/);
+ assert.match(dental.html, /NEXTSTART\/my-patients\/17\?[^:]*limit=7[^:]*offset=14[^:]*patient_id=[^&:]+[^:]*status=validated[^:]*date_from=2026-01-01[^:]*history_limit=2[^:]*history_offset=6/);
+ assert.doesNotMatch(dental.html.match(/NEXTSTART[^:]*:LINKS/)?.[0] ?? '', /untrusted=secret|assignment_id=17|list_limit=|list_offset=/);
+ const wrongPatient = await renderAssignment({ permissions: ['hygiene-preventive-drafts:read'], hygieneContexts: [pair()], hygieneDrafts: [hygieneDraft({ id: '81', patient_id: 'b2c3d4e5-f6a7-4891-8bcd-f0123456789a' })], historyItems: [{ kind: 'hygiene_procedure', id: '1', draft_id: '81', status: 'approved', finalized_at: '2026-01-01T00:00:00Z' }] });
+ assert.doesNotMatch(wrongPatient.html.match(/<section>HISTORY:[\s\S]*?<\/section>/)?.[0] ?? '', /hygiene-preventive-drafts\/81/);
+ const invalid = await renderAssignment({ permissions: ['hygiene-preventive-drafts:read'], hygieneContexts: [pair()], url: 'https://fixture.invalid/my-patients/17?history_limit=bad' });
+ assert.equal(invalid.requests.some((call) => call.startsWith('history:')), false);
+ assert.match(invalid.html, /HISTORY:invalid:0/);
+});
+
 test('neither form enabled keeps the Kinesiology view exactly as today, with no Hygiene request without the grant', async () => {
 	const result = await renderAssignment({ permissions: ['kinesiology-evaluations:write'] });
 	assert.deepEqual(result.requests, ['assignments', ...KINESIOLOGY_REQUESTS]);
@@ -125,7 +144,7 @@ test('a Hygiene read grant with no enabled pair keeps the Kinesiology view and m
 
 test('an Oral Surgery only context renders exactly today\'s Oral Surgery view with no Hygiene request', async () => {
 	const result = await renderAssignment({ permissions: ['oral-surgery-drafts:read'], contexts: [pair()], drafts: [oralDraft()] });
-	assert.deepEqual(result.requests, ['assignments', 'discovery', 'oral-list']);
+	assert.deepEqual(result.requests, ['assignments', 'discovery', 'oral-list', `history:${patient}:50:0`]);
 	assert.match(result.html, /Cirugía Oral I/);
 	assert.match(result.html, /Crear nuevo borrador de Cirugía Oral I/);
 	assert.match(result.html, /id="new-draft"/);
@@ -135,7 +154,7 @@ test('an Oral Surgery only context renders exactly today\'s Oral Surgery view wi
 
 test('a Hygiene only context renders the Hygiene view: create form, hint, list and no Kinesiology or Oral Surgery', async () => {
 	const result = await renderAssignment({ permissions: ['hygiene-preventive-drafts:read'], hygieneContexts: [pair()], hygieneDrafts: [hygieneDraft()] });
-	assert.deepEqual(result.requests, ['assignments', 'hygiene-discovery', 'hygiene-list']);
+	assert.deepEqual(result.requests, ['assignments', 'hygiene-discovery', 'hygiene-list', `history:${patient}:50:0`]);
 	assert.deepEqual(result.hygieneListings, [{ context: { patient_id: patient, subject_id: subject, academic_group_id: group }, page: { limit: 50, offset: 0 } }]);
 	assert.match(result.html, /<p class="eyebrow[^"]*">[\s\S]*Higiene y Preventiva II<\/p>/);
 	assert.match(result.html, /<form method="POST" action="\?_action=createHygieneDraft|action="[^"]*createHygieneDraft[^"]*"[^>]*id="new-hygiene-draft"|id="new-hygiene-draft"/);
@@ -168,7 +187,7 @@ test('both forms render two sections, Oral Surgery first, each with its own crea
 		permissions: ['oral-surgery-drafts:read', 'hygiene-preventive-drafts:read'], contexts: [pair()], drafts: [oralDraft()],
 		hygieneContexts: [pair()], hygieneDrafts: [hygieneDraft()],
 	});
-	assert.deepEqual(result.requests, ['assignments', 'discovery', 'hygiene-discovery', 'oral-list', 'hygiene-list']);
+	assert.deepEqual(result.requests, ['assignments', 'discovery', 'hygiene-discovery', 'oral-list', 'hygiene-list', `history:${patient}:50:0`]);
 	assert.match(result.html, /Odontología/);
 	const oralAt = result.html.indexOf('Borradores de Cirugía Oral I');
 	const hygieneAt = result.html.indexOf('Borradores de Higiene y Preventiva II');

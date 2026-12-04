@@ -14,6 +14,8 @@ import { isOralSurgeryContext, listOralSurgeryContexts } from '../pods/oral-surg
 import { listHygieneDrafts, type HygieneDraft } from '../pods/hygiene-preventive-draft/api';
 import { isHygieneContext, listHygieneContexts } from '../pods/hygiene-preventive-draft/discovery';
 import { listEndodonticsContexts, listEndodonticsDrafts, type EndodonticsDraft } from '../pods/endodontics-draft/api';
+import OdontologyPatientHistory from '../components/clinical/OdontologyPatientHistory.astro';
+import { listOdontologyPatientHistory, parseOdontologyHistoryPage, type OdontologyHistoryItem } from '../pods/odontology-patient-history/api';
 Astro.response.headers.set('Cache-Control', 'no-store');
 const allowed = teacherGrant(Astro.cookies, 'patient-assignments:read') && teacherGrant(Astro.cookies, 'kinesiology-evaluations:read');
 let pagination = { limit: 50, offset: 0 };
@@ -139,11 +141,16 @@ try {
 let endodonticsVisible = false;
 let endodonticsError = false;
 let endodonticsDrafts: EndodonticsDraft[] = [];
+let selectedEndodonticsEnabled = false;
+let historyItems: OdontologyHistoryItem[] = [];
+let historyState: 'ready' | 'empty' | 'invalid' | 'forbidden' | 'error' = 'ready';
+let historyPage = { limit: 50, offset: 0 };
 if (allowed && teacherGrant(Astro.cookies, 'endodontics-drafts:read')) {
  try {
   const contexts = await listEndodonticsContexts(Astro.cookies);
   if (contexts.status === 'ok' && contexts.items.length) {
    endodonticsVisible = true;
+   selectedEndodonticsEnabled = !!selected && contexts.items.some((pair) => pair.subject_id === selected!.subject_id && pair.academic_group_id === selected!.academic_group_id);
    const drafts = await listEndodonticsDrafts(Astro.cookies);
    endodonticsDrafts = drafts.filter((draft) => contexts.items.some((pair) => pair.subject_id === draft.origin_subject_id && pair.academic_group_id === draft.origin_group_id));
   }
@@ -158,12 +165,36 @@ if (selected && !error) {
  try { originNames = await loadOriginNames([...crossEvaluations, ...crossEvolutions], Astro.cookies); }
  catch (failure) { if (failure instanceof ApiError && failure.status === 401) return Astro.redirect('/auth/login?returnTo=%2Fteacher-clinical'); }
 }
+const listCarrier = assignmentListCarrier({ ...pagination, filters });
+const clinicalCarrier = clinicalFilterCarrier(searchParams);
+const historyClinicalCarrier = filterError ? {} : clinicalCarrier;
+const showHistory = Astro.request.method === 'GET' && allowed && !!selected && !error && (oralSurgeryEnabled || hygieneEnabled || selectedEndodonticsEnabled);
+if (showHistory && selected) {
+ try { historyPage = parseOdontologyHistoryPage(searchParams); }
+ catch { historyState = 'invalid'; }
+ if (historyState !== 'invalid') {
+  try {
+   historyItems = await listOdontologyPatientHistory(selected.patient_id, Astro.cookies, historyPage);
+   historyState = historyItems.length ? 'ready' : 'empty';
+  } catch (failure) {
+   if (failure instanceof ApiError && failure.status === 401) return Astro.redirect('/auth/login?returnTo=%2Fteacher-clinical');
+   historyState = failure instanceof ApiError && failure.status === 403 ? 'forbidden' : failure instanceof ApiError && failure.status === 400 ? 'invalid' : 'error';
+  }
+ }
+}
+const historyLinks: Record<string, string> = {};
+if (showHistory && selected) for (const item of historyItems) {
+ if (item.kind === 'oral_surgery' && oralSurgeryEnabled && oralSurgeryDrafts.some((draft) => draft.id === item.draft_id && draft.patient_id === selected.patient_id && draft.origin_subject_id === selected.subject_id && draft.origin_group_id === selected.academic_group_id)) historyLinks[`oral_surgery:${item.draft_id}`] = `/teacher-clinical/oral-surgery/${item.draft_id}?${new URLSearchParams({ patient_id: selected.patient_id, subject_id: selected.subject_id, academic_group_id: selected.academic_group_id, assignment_id: selected.id, ...listCarrier, ...historyClinicalCarrier })}`;
+ if (item.kind === 'hygiene_procedure' && hygieneEnabled && hygieneDrafts.some((draft) => draft.id === item.draft_id && draft.patient_id === selected.patient_id && draft.origin_subject_id === selected.subject_id && draft.origin_group_id === selected.academic_group_id)) historyLinks[`hygiene_procedure:${item.draft_id}`] = `/teacher-clinical/hygiene-preventive/${item.draft_id}?${new URLSearchParams({ patient_id: selected.patient_id, subject_id: selected.subject_id, academic_group_id: selected.academic_group_id, assignment_id: selected.id, ...listCarrier })}`;
+ if (item.kind === 'endodontics' && selectedEndodonticsEnabled && endodonticsDrafts.some((draft) => draft.id === item.draft_id && draft.patient_id === selected.patient_id && draft.origin_subject_id === selected.subject_id && draft.origin_group_id === selected.academic_group_id)) historyLinks[`endodontics:${item.draft_id}`] = `/teacher-clinical/endodontics/${item.draft_id}`;
+}
+const historyHref = (offset: number) => `${Astro.url.pathname}?${new URLSearchParams({ assignment_id: selected!.id, limit: String(pagination.limit), offset: String(pagination.offset), ...filters, ...historyClinicalCarrier, history_limit: String(historyPage.limit), history_offset: String(offset) })}`;
+const historyPreviousHref = showHistory && historyPage.offset > 0 ? historyHref(Math.max(0, historyPage.offset - historyPage.limit)) : undefined;
+const historyNextHref = showHistory && historyItems.length === historyPage.limit && historyPage.offset + historyPage.limit <= 2_147_483_647 ? historyHref(historyPage.offset + historyPage.limit) : undefined;
 const shownFilters = { status: searchParams.get('status') ?? '', date_from: searchParams.get('date_from') ?? '', date_to: searchParams.get('date_to') ?? '', evaluation_id: searchParams.get('evaluation_id') ?? '' };
 const link = (offset: number) => { const params = new URLSearchParams({limit:String(pagination.limit),offset:String(offset)}); for (const [key,value] of Object.entries(filters)) if (value) params.set(key,value); return `/teacher-clinical?${params}`; };
 const previous = pagination.offset > 0 ? Math.max(0, pagination.offset - pagination.limit) : null;
 const next = patients.length === pagination.limit && pagination.offset + pagination.limit <= 10000 ? pagination.offset + pagination.limit : null;
-const listCarrier = assignmentListCarrier({ ...pagination, filters });
-const clinicalCarrier = clinicalFilterCarrier(searchParams);
 ---
 <Layout>
  <main>
@@ -192,6 +223,7 @@ const clinicalCarrier = clinicalFilterCarrier(searchParams);
     </label>
     <button type="submit">Consultar fichas</button>
    </form>}
+   {showHistory && <OdontologyPatientHistory items={historyItems} state={historyState} links={historyLinks} previousHref={historyPreviousHref} nextHref={historyNextHref} />}
    {!error && (previous !== null || next !== null) && <nav aria-label="Paginación de asignaciones">
     {previous !== null && <a href={link(previous)}>Anterior</a>}
     {next !== null && <a href={link(next)}>Siguiente</a>}

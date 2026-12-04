@@ -100,7 +100,7 @@ async function compilePage(path, mocks) {
 async function renderPage(scenario = {}) {
  const {
   permissions = READ_WRITE, contexts = { status: 'ok', items: [PAIR] }, drafts = [], url = LIST_URL, actionResults = {},
-  assignments = [assignment(), otherAssignment()], oralContexts = [], oralDrafts = [], method = 'GET',
+  assignments = [assignment(), otherAssignment()], oralContexts = [], oralDrafts = [], method = 'GET', historyItems = [],
  } = scenario;
  const calls = { assignmentLists: 0, contexts: 0, drafts: 0, kinesiologyLists: 0, oralLists: 0 };
  let redirectStatus;
@@ -142,7 +142,7 @@ async function renderPage(scenario = {}) {
  const oralMatch = (items, subjectId, groupId) => items.some((item) => item.subject_id === subjectId && item.academic_group_id === groupId);
  const page = await compilePage(pagePath, {
   ...runtime,
-  actions, Layout: null, ApiError: FakeApiError, decodeJwt: () => actor,
+  actions, Layout: null, OdontologyPatientHistory: (_astro, props) => `<section>HISTORY:${props.state}:${props.items.length}:LINKS${Object.values(props.links ?? {}).join('|')}</section>`, ApiError: FakeApiError, decodeJwt: () => actor,
   listAssignedPatients: async (pageRequest) => {
    calls.assignmentLists += 1;
    if (assignments instanceof Error) throw assignments;
@@ -164,6 +164,8 @@ async function renderPage(scenario = {}) {
   listHygieneContexts: async () => ({ status: 'ok', items: [] }),
   isHygieneContext: () => false,
   listHygieneDrafts: async () => [],
+  parseOdontologyHistoryPage: (params) => ({ limit: Number(params.get('history_limit') ?? 50), offset: Number(params.get('history_offset') ?? 0) }),
+  listOdontologyPatientHistory: async () => historyItems,
   loadEndodonticsAssignmentEntry: endodontics.loadEndodonticsAssignmentEntry,
   endodonticsCreateFailureMessage: endodontics.endodonticsCreateFailureMessage,
  });
@@ -219,6 +221,19 @@ test('list shows only this patient and origin subject/group drafts, in the order
  // With an Endodontics context the Kinesiology fallback is off, so no Kinesiology list is read.
  assert.equal(calls.kinesiologyLists, 0);
  assert.doesNotMatch(rendered, /createKinesiologyEvaluation/);
+});
+
+test('history Endodontics links use only drafts scoped by the real assignment-entry producer', async () => {
+ const scoped = await renderPage({ drafts: [draft('30')], historyItems: [{ kind: 'endodontics', id: '1', draft_id: '30', status: 'closed', finalized_at: iso }] });
+ assert.ok(scoped.html.includes('LINKS/endodontics-drafts/30?assignment_id=17'));
+ for (const unscopedDraft of [
+  draft('31', { patient_id: ids.otherPatient }),
+  draft('32', { origin_subject_id: ids.otherSubject }),
+  draft('33', { origin_group_id: ids.otherGroup }),
+ ]) {
+  const result = await renderPage({ drafts: [unscopedDraft], historyItems: [{ kind: 'endodontics', id: '2', draft_id: unscopedDraft.id, status: 'closed', finalized_at: iso }] });
+  assert.equal(result.html.includes(`/endodontics-drafts/${unscopedDraft.id}?assignment_id=17`), false);
+ }
 });
 
 test('cap note is always shown, and an empty list uses neutral wording with no absolute claim', async () => {
