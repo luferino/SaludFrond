@@ -130,6 +130,9 @@ async function renderList({ grants = [], hygieneRoutes = {}, oral = {} } = {}) {
  const granted = new Set([...kinesiologyGrants, ...grants]);
  const mocks = {
   ...helpers, ...listing, Layout: null, Fragment: null, ApiError: FixtureApiError, $$renderComponent: renderComponent,
+  OdontologyPatientHistory: () => '',
+  parseOdontologyHistoryPage: () => ({ limit: 50, offset: 0 }),
+  listOdontologyPatientHistory: async () => [],
   teacherGrant: (_cookies, permission) => granted.has(permission),
   parseTeacherPagination: () => ({ limit: 50, offset: 0 }),
   parseTeacherAssignmentFilters: () => ({}),

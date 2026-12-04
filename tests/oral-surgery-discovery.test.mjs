@@ -159,6 +159,9 @@ async function renderAssignment(options = {}) {
  };
  const mocks = {
   Layout: null, Fragment: null, ApiError: class ApiError extends Error { constructor(status) { super('api'); this.status = status; } },
+  OdontologyPatientHistory: () => '',
+  parseOdontologyHistoryPage: () => ({ limit: 50, offset: 0 }),
+  listOdontologyPatientHistory: async () => [],
   actions: { createKinesiologyEvaluation: 'kinesiology', createOralSurgeryDraft: 'oral-surgery' }, isInputError: () => false,
   decodeJwt: () => ({ sub: teacherId, role: 'student', permissions: options.permissions ?? [] }),
   parseAssignmentPagination: () => ({ limit: 50, offset: 0 }),
