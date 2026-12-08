@@ -122,7 +122,7 @@ async function renderAdmin(path, { actor = admin(), search = '', pageId = id, re
  const component = await compileAstro(path, mocks);
  const value = await component({ createAstro: () => Astro }, {}, {});
  if (value && typeof value === 'object' && 'redirect' in value) return { redirect: value.redirect, calls, cacheControl: headers.get('Cache-Control') };
- return { html: await html(value), calls, cacheControl: headers.get('Cache-Control') };
+ return { html: await html(value), calls, cacheControl: headers.get('Cache-Control'), referrerPolicy: headers.get('Referrer-Policy') };
 }
 
 // A1: admin gate and listing parameters.
@@ -181,6 +181,61 @@ test('A2 patient and academic UUID filters scope the API and travel with pager a
  assert.ok(detail.html.includes(`href="/hygiene-preventive-admin?limit=1&offset=2&${filters}"`));
 });
 
+test('patient name search is separate, bounded, private, and selection preserves only listing state', async () => {
+ const match = { patient_id: patient, nombres: 'Ana', apellidos: 'Pérez' };
+ const page = await renderAdmin(listPage, {
+  search: 'limit=10&offset=20&subject_id=' + subject + '&academic_group_id=' + group + '&patient_q=ana',
+  responses: {
+   'GET /hygiene-preventive-drafts': { body: { items: [draft()] } },
+   'GET /hygiene-preventive-drafts/patient-options': { body: { items: [match], limit: 20, offset: 0 } },
+  },
+ });
+ assert.deepEqual(calls.map((call) => call.path), [
+  `/hygiene-preventive-drafts?limit=10&offset=20&subject_id=${subject}&academic_group_id=${group}`,
+  '/hygiene-preventive-drafts/patient-options?q=ana&limit=20&offset=0',
+ ]);
+ assert.equal(page.referrerPolicy, 'no-referrer');
+ assert.match(page.html, /<option value="11111111-1111-4111-8111-111111111111"[^>]*>Ana Pérez/);
+ assert.doesNotMatch(page.html, />11111111-1111-4111-8111-111111111111</);
+ assert.match(page.html, /name="patient_q" value="ana"/);
+ assert.doesNotMatch(page.html.match(/<form[^>]*aria-label="Aplicar paciente al listado"[\s\S]*?<\/form>/)?.[0] ?? '', /name="offset"/);
+ assert.equal(page.cacheControl, 'no-store');
+});
+
+test('selected patient can be cleared without losing academic filters or page size', async () => {
+ const page = await renderAdmin(listPage, {
+  search: `limit=10&offset=4&patient_id=${patient}&subject_id=${subject}&academic_group_id=${group}&patient_q=ana`,
+  responses: {
+   'GET /hygiene-preventive-drafts': { body: { items: [] } },
+   'GET /hygiene-preventive-drafts/patient-options': { body: { items: [{ patient_id: patient, nombres: 'Ana', apellidos: 'Pérez' }], limit: 20, offset: 0 } },
+  },
+ });
+ assert.match(page.html, /href="\?limit=10&offset=0&subject_id=[^"]*&academic_group_id=[^"]*"[^>]*>Limpiar paciente/);
+ assert.match(page.html, /<option value="11111111-1111-4111-8111-111111111111" selected[^>]*>Ana Pérez/);
+});
+
+test('patient lookup does not run on initial, blank, invalid, denied, or failed listing requests', async () => {
+ for (const search of ['', 'patient_q=%20%20', 'patient_q=ana&patient_q=bea', 'limit=500&patient_q=ana']) {
+  await renderAdmin(listPage, { search, responses: { 'GET /hygiene-preventive-drafts': { body: { items: [] } } } });
+  assert.equal(calls.some((call) => call.path.includes('/patient-options')), false, search);
+ }
+ for (const response of [{ status: 403 }, { status: 500 }, { network: true }]) {
+  await renderAdmin(listPage, { search: 'patient_q=ana', responses: { 'GET /hygiene-preventive-drafts': response } });
+  assert.equal(calls.some((call) => call.path.includes('/patient-options')), false, JSON.stringify(response));
+ }
+});
+
+test('patient lookup failures stay generic and stale sessions never return the name query to login', async () => {
+ const list = { 'GET /hygiene-preventive-drafts': { body: { items: [] } } };
+ const expired = await renderAdmin(listPage, { search: `patient_q=ana&subject_id=${subject}`, responses: { ...list, 'GET /hygiene-preventive-drafts/patient-options': { status: 401 } } });
+ assert.equal(expired.redirect, `/auth/login?returnTo=${encodeURIComponent(`/hygiene-preventive-admin?subject_id=${subject}`)}`);
+ for (const response of [{ status: 400 }, { status: 403 }, { status: 500 }, { network: true }, { body: { items: [], limit: 20, offset: 0, extra: 'private' } }]) {
+  const page = await renderAdmin(listPage, { search: 'patient_q=ana', responses: { ...list, 'GET /hygiene-preventive-drafts/patient-options': response } });
+  assert.match(page.html, /No (?:tenés permiso vigente para buscar pacientes|se pudieron buscar pacientes de Higiene y Preventiva II)\./);
+  assert.doesNotMatch(page.html, /backend message|private|Ana Pérez/);
+ }
+});
+
 test('A2 the list sends one request with the validated paging and offers next only on a full page', async () => {
  const items = [draft({ id: '9007199254741070' }), draft({ id: '9007199254741071' })];
  const page = await renderAdmin(listPage, { search: 'limit=2&offset=4', responses: { 'GET /hygiene-preventive-drafts': { body: { items } } } });
@@ -205,11 +260,12 @@ test('A2 the GET form keeps a legacy patient filter hidden and shows named acade
  });
  assert.match(page.html, /<form[^>]*method="get"[^>]*>/i);
  assert.match(page.html, /name="limit" value="10"/);
- assert.doesNotMatch(page.html, /name="offset"/);
+ assert.doesNotMatch(page.html.match(/<form class="filters"[\s\S]*?<\/form>/)?.[0] ?? '', /name="offset"/);
  assert.match(page.html, new RegExp(`<input type="hidden" name="patient_id" value="${patient}"`));
  assert.match(page.html, new RegExp(`<option value="${subject}" selected[^>]*>Higiene II`));
  assert.match(page.html, new RegExp(`<option value="${group}" selected[^>]*>Grupo A · 2026 · semestre 2`));
- assert.doesNotMatch(page.html, /patient-filter|Paciente \(UUID\)/);
+ assert.match(page.html, /name="patient_id"/);
+ assert.doesNotMatch(page.html, /Paciente \(UUID\)/);
  assert.doesNotMatch(page.html, /<datalist[^>]*patient|patient-options|Doc\.|documento|email|celular/);
  assert.match(page.html, /href="\?limit=10&offset=0"[^>]*>Limpiar filtros/);
  assert.match(page.html, /No hay borradores que coincidan con los filtros/);

@@ -184,6 +184,30 @@ test('administrator list sends only paging and accepts drafts from any context',
 	assert.deepEqual(requests.map((request) => request.url), [url('/hygiene-preventive-drafts?limit=20&offset=40')]);
 });
 
+test('patient options validate bounded searches and accept only the projected response shape', async () => {
+	const response = { items: [{ patient_id: patientId, nombres: 'Ana', apellidos: 'Pérez' }], limit: 20, offset: 0 };
+	const ok = await harness([{ body: response }]);
+	assert.deepEqual(plain(await ok.api.listHygienePatientOptions({ q: '  ana  ', limit: 20, offset: 0 }, ok.cookies)), response);
+	assert.deepEqual(ok.requests, [{ url: url('/hygiene-preventive-drafts/patient-options?q=ana&limit=20&offset=0'), method: 'GET', body: undefined }]);
+	for (const q of ['', '  ', 'a'.repeat(101), 'ana\u0000']) {
+		const none = await harness();
+		await assert.rejects(none.api.listHygienePatientOptions({ q }, none.cookies), Error);
+		assert.equal(none.requests.length, 0);
+	}
+	for (const options of [{ q: 'ana', limit: 0 }, { q: 'ana', limit: 101 }, { q: 'ana', offset: 10001 }]) {
+		const none = await harness();
+		await assert.rejects(none.api.listHygienePatientOptions(options, none.cookies), Error);
+		assert.equal(none.requests.length, 0);
+	}
+	for (const body of [
+		{ ...response, total: 1 }, { ...response, offset: 1 }, { ...response, items: [{ ...response.items[0], documento: '1234' }] },
+		{ ...response, items: [{ ...response.items[0], patient_id: 'not-uuid' }] }, { ...response, items: [{ ...response.items[0], nombres: 12 }] },
+	]) {
+		const invalid = await harness([{ body }]);
+		await assert.rejects(invalid.api.listHygienePatientOptions({ q: 'ana' }, invalid.cookies), /no es válida/);
+	}
+});
+
 test('get reads one draft by id and refuses invalid ids before any request', async () => {
 	const ok = await harness([{ body: draft() }]);
 	assert.deepEqual(plain(await ok.api.getHygieneDraft(largeId, ok.cookies)), draft());

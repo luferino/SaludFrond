@@ -4,7 +4,7 @@ import Layout from '../layouts/Layout.astro';
 import type { HygieneDraft } from '../pods/hygiene-preventive-draft/api';
 import type { HygieneAdminListing } from '../pods/hygiene-preventive-draft/admin';
 import { ApiError } from '../shared/apiClient';
-import { listAllHygieneDrafts, uuid } from '../pods/hygiene-preventive-draft/api';
+import { listAllHygieneDrafts, listHygienePatientOptions, uuid } from '../pods/hygiene-preventive-draft/api';
 import { listSubjects } from '../pods/subject/api';
 import { listGroups } from '../pods/group/api';
 import { listSubjectGroups } from '../pods/subject-group/api';
@@ -12,6 +12,7 @@ import { hygieneAdminGrant, hygieneAdminPagination, hygieneAdminQuery, parseHygi
 import { hygieneTimestampLabel } from '../pods/hygiene-preventive-draft/labels';
 
 Astro.response.headers.set('Cache-Control', 'no-store');
+Astro.response.headers.set('Referrer-Policy', 'no-referrer');
 // Presentation hint: the backend re-checks the administrator grant on every read.
 const allowed = hygieneAdminGrant(Astro.cookies);
 let listing: HygieneAdminListing = { limit: 50, offset: 0 };
@@ -20,6 +21,15 @@ let error = '';
 let forbidden = false;
 let loaded = false;
 let invalidQuery = false;
+let patientQuery = '';
+let patientOptions: Awaited<ReturnType<typeof listHygienePatientOptions>> | undefined;
+let patientOptionsError = '';
+const loginReturnTo = () => {
+	const params = new URLSearchParams(Astro.url.searchParams);
+	params.delete('patient_q');
+	const query = params.toString();
+	return `/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + (query ? `?${query}` : ''))}`;
+};
 const catalogPage = { limit: 100, offset: 0 };
 let subjects: Awaited<ReturnType<typeof listSubjects>> | undefined;
 let groups: Awaited<ReturnType<typeof listGroups>> | undefined;
@@ -28,6 +38,11 @@ let associationsComplete = false;
 if (allowed) {
 	try {
 		listing = parseHygieneAdminListing(Astro.url.searchParams);
+		const patientQueries = Astro.url.searchParams.getAll('patient_q');
+		if (patientQueries.length > 1 || (patientQueries.length === 1 && (patientQueries[0].includes('\u0000') || [...patientQueries[0]].length > 100))) {
+			throw new Error('La búsqueda de pacientes no es válida.');
+		}
+		patientQuery = (patientQueries[0] ?? '').trim();
 	} catch (failure) {
 		invalidQuery = true;
 		error = failure instanceof Error ? failure.message : 'La consulta no es válida.';
@@ -57,9 +72,19 @@ if (allowed) {
 			}
 			items = await listAllHygieneDrafts(Astro.cookies, listing);
 			loaded = true;
+			if (patientQuery) {
+				try {
+					patientOptions = await listHygienePatientOptions({ q: patientQuery, limit: 20, offset: 0 }, Astro.cookies);
+				} catch (failure) {
+					if (failure instanceof ApiError && failure.status === 401) return Astro.redirect(loginReturnTo());
+					patientOptionsError = failure instanceof ApiError && failure.status === 403
+						? 'No tenés permiso vigente para buscar pacientes.'
+						: 'No se pudieron buscar pacientes de Higiene y Preventiva II.';
+				}
+			}
 		} catch (failure) {
 			if (failure instanceof ApiError && failure.status === 401) {
-				return Astro.redirect(`/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`);
+				return Astro.redirect(loginReturnTo());
 			}
 			if (failure instanceof ApiError && failure.status === 403) forbidden = true;
 			else error = 'No se pudieron cargar los borradores de Higiene y Preventiva II. Probá de nuevo más tarde.';
@@ -70,6 +95,7 @@ const { previousOffset, nextOffset } = hygieneAdminPagination(listing, loaded ? 
 const listQuery = hygieneAdminQuery(listing);
 const filtered = !!(listing.patient_id || listing.subject_id || listing.academic_group_id);
 const clearQuery = hygieneAdminQuery({ limit: listing.limit, offset: 0 });
+const clearPatientQuery = hygieneAdminQuery({ limit: listing.limit, offset: 0, subject_id: listing.subject_id, academic_group_id: listing.academic_group_id });
 const subjectNames = new Map(subjects?.state === 'success' ? subjects.page.items.map(({ id, name }) => [id, name]) : []);
 const groupNames = new Map(groups?.state === 'success' ? groups.page.items.map(({ id, name, academic_year, curriculum_semester }) => [id, `${name} · ${academic_year} · semestre ${curriculum_semester}`]) : []);
 const associatedGroupIds = new Set(associations?.state === 'success' ? associations.page.items.map(({ academic_group_id }) => academic_group_id) : []);
@@ -122,6 +148,38 @@ const groupOptions = groups?.state === 'success' ? groups.page.items.filter(({ i
 					{filtered && <a href={`?${clearQuery}`}>Limpiar filtros</a>}
 				</div>
 			</form>}
+			{loaded && <section class="patient-selector" aria-label="Búsqueda de pacientes">
+				<form method="get" action="/hygiene-preventive-admin" aria-label="Buscar paciente por nombre">
+					<input type="hidden" name="limit" value={listing.limit} />
+					<input type="hidden" name="offset" value={listing.offset} />
+					{listing.subject_id && <input type="hidden" name="subject_id" value={listing.subject_id} />}
+					{listing.academic_group_id && <input type="hidden" name="academic_group_id" value={listing.academic_group_id} />}
+					{listing.patient_id && <input type="hidden" name="patient_id" value={listing.patient_id} />}
+					<label for="patient-search">Buscar paciente por nombre y apellido</label>
+					<input id="patient-search" name="patient_q" value={patientQuery} maxlength="100" autocomplete="off" />
+					<button type="submit">Buscar pacientes</button>
+				</form>
+				{patientOptionsError && <p role="alert">{patientOptionsError}</p>}
+				{listing.patient_id && <p>Paciente seleccionado. <a href={`?${clearPatientQuery}`}>Limpiar paciente</a></p>}
+				{patientOptions && <>
+					{patientOptions.items.length === 20 && <p>Se muestran 20 coincidencias; refiná la búsqueda para encontrar otros pacientes.</p>}
+					{patientOptions.items.length === 0 && <p>No se encontraron pacientes con fichas de Higiene y Preventiva II.</p>}
+					<form method="get" action="/hygiene-preventive-admin" aria-label="Aplicar paciente al listado">
+						<input type="hidden" name="limit" value={listing.limit} />
+						{listing.subject_id && <input type="hidden" name="subject_id" value={listing.subject_id} />}
+						{listing.academic_group_id && <input type="hidden" name="academic_group_id" value={listing.academic_group_id} />}
+						{patientQuery && <input type="hidden" name="patient_q" value={patientQuery} />}
+						<label for="patient-filter">Paciente
+							<select id="patient-filter" name="patient_id">
+								<option value="">Todos los pacientes</option>
+								{listing.patient_id && !patientOptions.items.some(({ patient_id }) => patient_id === listing.patient_id) && <option value={listing.patient_id} selected>Paciente seleccionado</option>}
+								{patientOptions.items.map(({ patient_id, nombres, apellidos }) => <option value={patient_id} selected={patient_id === listing.patient_id}>{nombres} {apellidos}</option>)}
+							</select>
+						</label>
+						<button type="submit">Aplicar paciente</button>
+					</form>
+				</>}
+			</section>}
 			{loaded && (items.length === 0 ? <p>{filtered ? 'No hay borradores que coincidan con los filtros en esta página.' : 'No hay borradores de Higiene y Preventiva II para esta página.'}</p> : <ul class="drafts">
 				{items.map((item) => <li>
 					<p><strong>Borrador {item.id}</strong> · versión clínica {item.version} · actualizado <time datetime={item.updated_at}>{hygieneTimestampLabel(item.updated_at)}</time></p>
