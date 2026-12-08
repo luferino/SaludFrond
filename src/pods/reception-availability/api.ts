@@ -5,6 +5,9 @@ import { isReceptionCareer } from '../reception/careers';
 import type { ReceptionCareer } from '../reception/careers';
 
 export interface AvailabilityPatient { patient_id: string; nombres: string; apellidos: string }
+export type AssignmentFilter = 'unassigned' | 'assigned' | 'all';
+export interface AvailabilityAssignment extends AvailabilityPatient { assignment_status: Exclude<AssignmentFilter, 'all'> }
+export interface AssignmentListInput { career: ReceptionCareer; subject_id: string; academic_group_id: string; status: AssignmentFilter }
 export interface AvailabilityActivity { id: string; subject_id: string; academic_group_id: string; enabled_at: string; withdrawn_at: string | null }
 export interface AvailabilityContext { career: ReceptionCareer; subject_id: string; academic_group_id: string; subject_name: string; academic_group_name: string }
 export interface AvailabilityEnableInput { career: ReceptionCareer; patient_id: string; subject_id: string; academic_group_id: string }
@@ -96,6 +99,22 @@ export async function listAvailabilityContexts(career: ReceptionCareer, paginati
 	assertPagination(pagination);
 	const response = await apiFetch<unknown>(`/reception/availability/contexts${scopedQuery({ career }, pagination)}`, { cookies });
 	return page(response, pagination, (item): item is AvailabilityContext => isContextFor(career, item));
+}
+
+export async function listAvailabilityAssignments(input: AssignmentListInput, pagination: AcademicPagination, cookies: AstroCookies): Promise<AcademicPage<AvailabilityAssignment>> {
+	const { career, subject_id, academic_group_id, status } = input;
+	assertCareer(career);
+	assertUuid(subject_id, 'Asignatura');
+	assertUuid(academic_group_id, 'Grupo');
+	assertPagination(pagination);
+	const query = scopedQuery({ career, subject_id, academic_group_id, status }, pagination);
+	const response = await apiFetch<unknown>(`/reception/availability/assignment-status${query}`, { cookies });
+	return page(response, pagination, (item): item is AvailabilityAssignment => {
+		if (!record(item) || !hasExactKeys(item, [...SEARCH_KEYS, 'assignment_status'])) return false;
+		const { assignment_status, ...identity } = item;
+		return isSearchPatient(identity) && (assignment_status === 'assigned' || assignment_status === 'unassigned')
+			&& (status === 'all' || assignment_status === status);
+	});
 }
 
 export async function listAvailabilityHistory(career: ReceptionCareer, patientId: string, pagination: AcademicPagination, cookies: AstroCookies): Promise<AcademicPage<AvailabilityActivity>> {
