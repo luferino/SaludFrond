@@ -314,14 +314,15 @@ test('download reports network failures as Service unavailable', async () => {
 
 // ---------------------------------------------------------------- same-origin endpoint
 
-const ctx = (h, params = { id: DRAFT_ID, declarationId: DECLARATION_ID }) => ({ params, cookies: h.cookies });
+const ctx = (h, params = { id: DRAFT_ID, declarationId: DECLARATION_ID }, request = new Request(`https://app.invalid${ATTACHMENT_PATH}`)) => ({ params, cookies: h.cookies, request });
 const text = async (response) => response.text();
+const postRequest = (body = bytesOf(PDF_TEXT), headers = { Origin: 'https://app.invalid', 'Content-Type': 'application/pdf' }) => new Request(`https://app.invalid${ATTACHMENT_PATH}`, { method: 'POST', headers, body });
 
-test('the attachment route is dynamic and exposes only GET', async () => {
+test('the attachment route is dynamic and exposes GET and POST', async () => {
 	const h = await load(ENDPOINT);
 	assert.equal(h.ns.prerender, false);
 	assert.equal(typeof h.ns.GET, 'function');
-	assert.equal(h.ns.POST, undefined);
+	assert.equal(typeof h.ns.POST, 'function');
 });
 
 test('a successful download returns the PDF with the exact security and disposition headers', async () => {
@@ -336,6 +337,81 @@ test('a successful download returns the PDF with the exact security and disposit
 	assert.equal(Buffer.from(await response.arrayBuffer()).toString('latin1'), PDF_TEXT);
 	assert.equal(h.requests[0].url, `https://backend.invalid${ATTACHMENT_PATH}`);
 	assert.deepEqual(plain(h.requests[0].headers), { Authorization: 'Bearer session-token' });
+});
+
+test('POST requires a same-origin Origin before body consumption or backend access', async () => {
+	for (const origin of ['https://foreign.invalid', null, 'not an origin']) {
+		const h = await load(ENDPOINT);
+		const request = postRequest(bytesOf(PDF_TEXT), { ...(origin ? { Origin: origin } : {}), 'Content-Type': 'application/pdf' });
+		const response = await h.ns.POST(ctx(h, undefined, request));
+		assert.equal(response.status, 403);
+		assert.equal(request.bodyUsed, false, 'foreign or missing Origin must be rejected before reading the body');
+		assert.equal(response.headers.get('cache-control'), 'no-store');
+		assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+		assert.equal(h.requests.length, 0);
+	}
+});
+
+test('POST rejects invalid ids, media types, empty and invalid PDFs before forwarding', async () => {
+	const invalid = [
+		[{ id: '0', declarationId: DECLARATION_ID }, postRequest(), 400],
+		[undefined, postRequest(bytesOf(PDF_TEXT), { Origin: 'https://app.invalid', 'Content-Type': 'application/json' }), 415],
+		[undefined, postRequest(new Uint8Array(0)), 400],
+		[undefined, postRequest(bytesOf('%PNG-1.4')), 400],
+	];
+	for (const [params, request, status] of invalid) {
+		const h = await load(ENDPOINT);
+		const response = await h.ns.POST(ctx(h, params, request));
+		assert.equal(response.status, status);
+		assert.equal(response.headers.get('cache-control'), 'no-store');
+		assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+		assert.equal(h.requests.length, 0);
+	}
+});
+
+test('POST enforces the streamed 5 MiB limit and cancels an overflowing body', async () => {
+	let cancelled = false;
+	const stream = new ReadableStream({
+		start(controller) { controller.enqueue(sized(MAX_BYTES + 1)); },
+		cancel() { cancelled = true; },
+	});
+	const request = new Request(`https://app.invalid${ATTACHMENT_PATH}`, { method: 'POST', headers: { Origin: 'https://app.invalid', 'Content-Type': 'application/pdf' }, body: stream, duplex: 'half' });
+	const h = await load(ENDPOINT);
+	const response = await h.ns.POST(ctx(h, undefined, request));
+	assert.equal(response.status, 413);
+	assert.equal(cancelled, true);
+	assert.equal(h.requests.length, 0);
+});
+
+test('POST forwards a valid PDF once as raw bytes and accepts only 201 empty', async () => {
+	const exactLimitPdf = sized(MAX_BYTES);
+	const h = await load(ENDPOINT, { responses: [{ empty: true, status: 201 }] });
+	const response = await h.ns.POST(ctx(h, undefined, postRequest(exactLimitPdf)));
+	assert.equal(response.status, 201);
+	assert.equal(await text(response), '');
+	assert.equal(response.headers.get('cache-control'), 'no-store');
+	assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+	assert.deepEqual(plain(h.requests[0].headers), { 'Content-Type': 'application/pdf', Authorization: 'Bearer session-token' });
+	assert.equal(h.requests[0].method, 'POST');
+	assert.equal(h.requests[0].body.byteLength, MAX_BYTES);
+	assert.equal(Buffer.from(h.requests[0].body).subarray(0, 5).toString('latin1'), '%PDF-');
+});
+
+test('POST preserves expected refusal statuses and maps unexpected or network outcomes to safe 502', async () => {
+	for (const status of [400, 401, 403, 404, 409, 413, 415]) {
+		const h = await load(ENDPOINT, { responses: [envelope(status, 'CODE', BACKEND_SECRET)] });
+		const response = await h.ns.POST(ctx(h, undefined, postRequest()));
+		assert.equal(response.status, status);
+		assert.ok(!(await text(response)).includes(BACKEND_SECRET));
+		assert.equal(response.headers.get('cache-control'), 'no-store');
+		assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+	}
+	for (const outcome of [envelope(500, 'INTERNAL', BACKEND_SECRET), { network: true }, { empty: true, status: 200 }]) {
+		const h = await load(ENDPOINT, { responses: [outcome] });
+		const response = await h.ns.POST(ctx(h, undefined, postRequest()));
+		assert.equal(response.status, 502);
+		assert.ok(!(await text(response)).includes(BACKEND_SECRET));
+	}
 });
 
 test('invalid ids answer 400 in Spanish plain text without calling the backend', async () => {

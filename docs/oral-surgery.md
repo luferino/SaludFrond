@@ -28,11 +28,15 @@ Subjects are never inferred from their names and no subject ID is hardcoded. Eac
 - **Stale version**: if another tab or person saved first, nothing is stored. The page shows the current version in the form and the unsaved values in a separate read-only panel for copying; it never resubmits them automatically.
 - **Unknown outcome**: a network failure or server error after the PATCH is reported as unconfirmed, never as saved.
 
-## Signed paper consent declaration
+## Signed paper consent declaration and optional PDF copy
 
-The student declares that the patient signed the consent on paper for the saved treatment plan. **It is not an electronic signature and no document is uploaded.** The section lists the declaration history (oldest first, with each treatment plan snapshot) and the current declaration. The declaration form appears only when there is no current declaration and the editor has no unsaved changes; it sends one POST bound to the saved version.
+The student declares that the patient signed the consent on paper for the saved treatment plan. **This is not an electronic signature.** The declaration history (oldest first, with each treatment plan snapshot) and current declaration remain independent of any attachment. The declaration form appears only when there is no current declaration and the editor has no unsaved changes; it sends one POST bound to the saved version. A paper-only workflow remains fully supported.
 
-Any change to the stored treatment plan, including going back to an earlier plan, requires a new declaration. Edits to other sections keep the current declaration.
+The author student can explicitly download a saved PDF from each declaration while the active assignment and clinical access still match. An enabled teacher in the matching clinical context also gets explicit download links. Downloads are never automatic; the declarations response does not report whether a copy exists, and an older declaration without a saved copy can return 404. Administrators do not get attachment links.
+
+For the current declaration only, the author student can optionally upload one PDF while the case is open, the editor is editable, and the consent/draft versions match. The browser sends the file as raw `application/pdf` to the same-origin proxy (not multipart to the API); it accepts files up to 5 MiB and confirms success only on HTTP 201. The backend rechecks current authorship, active authorization, case state and declaration plan. A duplicate is not replaced. Uploads require JavaScript; without it, the paper declaration flow still works.
+
+Any change to the stored treatment plan, including going back to an earlier plan, requires a new declaration. Edits to other sections keep the current declaration. Development and verification use fictitious files only; real-patient use stays disabled until retention duration and removal responsibility for stored copies are confirmed.
 
 ## Teacher authorization
 
@@ -96,4 +100,4 @@ After the operative report is closed, a teacher grades the encounter with the pa
 
 ## Not included
 
-Attachments, patient electronic signatures and the administrative screen to enable subjects. Verification uses isolated synthetic fixtures; it does not prove a running backend or real data.
+Patient electronic signatures and the administrative screen to enable subjects. Verification uses isolated synthetic fixtures; it does not prove a running backend or real data. Real-patient attachment use remains gated on confirming retention duration and who can remove stored copies.

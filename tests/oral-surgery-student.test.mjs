@@ -151,7 +151,7 @@ async function environment(routes = {}) {
 			.replace(/^import type .*;\s*$/gm, '')
 			.replace(/^import \w+ from '[^']+\.astro';\s*$/gm, '')
 			.replace(/^import (\{[^}]*\}) from '([^']+)';\s*$/gm, (_, names, specifier) => `const ${names.replace(/\s+as\s+/g, ': ')} = await __import('${specifier}');`);
-		const state = ['unavailable', 'loadError', 'eligible', 'editHint', 'draft', 'formValues', 'formVersion', 'unsaved', 'saveError',
+		const state = ['unavailable', 'loadError', 'eligible', 'authorStudent', 'editable', 'editHint', 'draft', 'formValues', 'formVersion', 'unsaved', 'saveError',
 			'canDeclare', 'declareError', 'consent', 'consentError', 'authorizationStatus', 'authorizationError', 'saved', 'declared', 'limit', 'offset', 'saveHref', 'declareHref'];
 		const script = `async function renderPage() {${declarations}\nreturn { ${state.join(', ')} };\n}`;
 		const output = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -237,6 +237,23 @@ test('D1 editable hint is shown only to the author with student role and write p
 		assert.equal(page.eligible, false);
 		assert.match(page.editHint, /solo lectura/);
 	}
+});
+
+test('download presentation identifies only the author student independently from the write grant', async () => {
+	const env = await environment(baseRoutes({ [`GET ${draftPath}/consent`]: { body: { ...consentNone, current_declaration_id: '7', declarations: [declaration()] } } }));
+	const author = await env.renderPage(pagePath);
+	assert.equal(author.authorStudent, true);
+	assert.equal(author.eligible, true);
+	assert.equal(author.editable, true);
+	assert.equal(env.requests.some((request) => request.url.endsWith('/attachment')), false, 'the page never downloads without a click');
+	const readOnly = await environment(baseRoutes());
+	const authorWithoutWrite = await readOnly.renderPage(pagePath, { actor: student({ permissions: ['oral-surgery-drafts:read'] }) });
+	assert.equal(authorWithoutWrite.authorStudent, true);
+	assert.equal(authorWithoutWrite.eligible, false);
+	assert.equal(authorWithoutWrite.editable, false);
+	const other = await environment(baseRoutes());
+	const nonAuthor = await other.renderPage(pagePath, { actor: student({ sub: patientId }) });
+	assert.equal(nonAuthor.authorStudent, false);
 });
 
 test('D2 the editor renders every contract control with stored answers as browser-equivalent values and the hidden context fields', async () => {
@@ -768,5 +785,7 @@ test('compiles the student editor with the installed Astro compiler', async () =
 	const generated = ts.transpileModule(result.code, { reportDiagnostics: true, compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
 	const syntaxErrors = generated.diagnostics.filter((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error);
 	assert.deepEqual(syntaxErrors.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')), []);
-	assert.doesNotMatch(source, /fetch\(/);
+	assert.match(source, /fetch\(attachmentForm\.dataset\.uploadUrl!/);
+	assert.match(source, /attachmentButton\?\.addEventListener\('click'/);
+	assert.doesNotMatch(source, /fetch\([^\n]*method:\s*'GET'/);
 });

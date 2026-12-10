@@ -346,6 +346,10 @@ test('D8 consent history shows the current declaration and oldest-first declarat
  assert.ok(consentSection.indexOf('Declaración 5') < consentSection.indexOf('Declaración 7'), 'declarations are listed oldest first');
  assert.ok(consentSection.indexOf('Extracción previa') > consentSection.indexOf('Declaración 5') && consentSection.indexOf('Extracción previa') < consentSection.indexOf('Declaración 7'), 'each plan snapshot sits under its declaration');
  assert.match(consentSection, /Exodoncia simple/);
+ assert.match(consentSection, new RegExp(`/oral-surgery-drafts/${draftId}/consent/5/attachment`));
+ assert.match(consentSection, new RegExp(`/oral-surgery-drafts/${draftId}/consent/7/attachment`));
+ assert.equal((consentSection.match(/Descargar copia PDF de esta declaración/g) ?? []).length, 2);
+ assert.equal(requests.some((request) => String(request).includes('/attachment')), false, 'history rendering never requests PDF bytes');
  const none = await renderPage({ consent: consentFixture({ current_declaration_id: null, declarations: [] }) });
  assert.match(none.html, /No hay una declaración vigente para el plan de tratamiento guardado\./);
  assert.doesNotMatch(none.html, /Declaración vigente:/);

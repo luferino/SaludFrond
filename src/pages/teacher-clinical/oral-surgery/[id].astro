@@ -170,6 +170,7 @@ const correctionReason = correctValues?.reason ?? '';
      {declarationId !== null ? <p>Declaración vigente: {declarationId}</p> : <p>No hay una declaración vigente para el plan de tratamiento guardado.</p>}
      {consent.declarations.length ? <ol>{consent.declarations.map((declaration) => <li>
       <p>Declaración {declaration.id} · versión del borrador {declaration.draft_version} · plan revisión {declaration.plan_revision} · declarada <time datetime={declaration.declared_at}>{oralSurgeryTimestampLabel(declaration.declared_at)}</time></p>
+      <p><a href={`/oral-surgery-drafts/${encodeURIComponent(draft.id)}/consent/${encodeURIComponent(declaration.id)}/attachment`}>Descargar copia PDF de esta declaración</a></p>
       {declaration.treatment_plan ? <details><summary>Plan de tratamiento declarado</summary><OralSurgeryReadOnly content={{ treatment_plan: declaration.treatment_plan }} sections={['treatment_plan']} /></details> : <p>Sin plan de tratamiento registrado.</p>}
      </li>)}</ol> : <p>No hay declaraciones registradas.</p>}
     </>}
