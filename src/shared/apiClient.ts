@@ -70,6 +70,60 @@ export async function apiFetch<T>(
 	}
 }
 
+interface ApiBinaryOptions {
+	method?: string;
+	/** Raw bytes sent as-is; never serialized. Omit for a GET. */
+	body?: Uint8Array<ArrayBuffer>;
+	/** Content-Type of `body`; defaults to application/octet-stream. */
+	contentType?: string;
+	cookies: AstroCookies;
+}
+
+/**
+ * Binary transport with the same session, base URL, 401 clear and ApiError semantics as apiFetch.
+ * Success returns the raw Response unparsed; the caller checks status and content type.
+ * No headers option: the caller cannot supply or override Authorization.
+ */
+export async function apiFetchBinary(path: string, opts: ApiBinaryOptions): Promise<Response> {
+	const token = getSession(opts.cookies);
+	const headers: Record<string, string> = {};
+	if (opts.body) {
+		headers['Content-Type'] = opts.contentType ?? 'application/octet-stream';
+	}
+	if (token) {
+		headers['Authorization'] = `Bearer ${token}`;
+	}
+
+	const baseUrl = import.meta.env.PUBLIC_API_URL as string;
+
+	let response: Response;
+	try {
+		response = await fetch(`${baseUrl}${path}`, {
+			method: opts.method ?? 'GET',
+			headers,
+			body: opts.body,
+			redirect: 'error',
+		});
+	} catch {
+		throw new Error('Service unavailable');
+	}
+
+	if (!response.ok) {
+		if (response.status === 401) {
+			clearSession(opts.cookies);
+		}
+
+		const envelope = await parseErrorEnvelope(response);
+		throw new ApiError(
+			response.status,
+			envelope.message,
+			response.status === 401 ? 'UNAUTHORIZED' : envelope.code,
+		);
+	}
+
+	return response;
+}
+
 /** Caller headers first, then the client-owned ones, so a caller cannot replace Authorization or Content-Type in any letter case. */
 function requestHeaders(extra: Record<string, string> | undefined, token: string | null): Record<string, string> {
 	const headers: Record<string, string> = {};
