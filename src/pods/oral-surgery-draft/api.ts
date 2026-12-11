@@ -1,5 +1,5 @@
 import type { AstroCookies } from 'astro';
-import { apiFetch, ApiError } from '../../shared/apiClient';
+import { apiFetch, apiFetchBinary, ApiError } from '../../shared/apiClient';
 import { realClinicalDate } from '../kinesiology-evaluation/list-filters';
 
 /** Yes/No and free-text fields of each Oral Surgery I section, in form order (backend contract). */
@@ -665,4 +665,46 @@ export async function correctPracticalEvaluation(
 		throw new Error(CONFIRMATION_ERROR);
 	}
 	return value;
+}
+
+/** One signed-consent PDF per declaration (S5). Backend limit per S7: 5 MiB. */
+export const CONSENT_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
+const CONSENT_ATTACHMENT_ID_ERROR = 'El identificador del borrador o de la declaración no es válido.';
+const CONSENT_ATTACHMENT_EMPTY_ERROR = 'El archivo está vacío.';
+const CONSENT_ATTACHMENT_SIZE_ERROR = 'El archivo supera el máximo de 5 MiB.';
+const CONSENT_ATTACHMENT_PDF_ERROR = 'El archivo debe ser un PDF.';
+const CONSENT_DOWNLOAD_ERROR = 'La respuesta del documento firmado no es válida.';
+
+function consentAttachmentPath(draftId: string, declarationId: string): string {
+	return `/oral-surgery-drafts/${draftId}/consent/${declarationId}/attachment`;
+}
+
+function hasPdfHeader(bytes: Uint8Array): boolean {
+	return [...'%PDF-'].every((char, index) => bytes[index] === char.charCodeAt(0));
+}
+
+/** Raw PDF upload. Client-side guards run before any request; success only on exactly 201, the backend confirmation. */
+export async function uploadOralSurgeryConsentAttachment(
+	draftId: string,
+	declarationId: string,
+	bytes: Uint8Array<ArrayBuffer>,
+	cookies: AstroCookies,
+): Promise<void> {
+	if (!validId(draftId) || !validId(declarationId)) throw new Error(CONSENT_ATTACHMENT_ID_ERROR);
+	if (bytes.byteLength === 0) throw new Error(CONSENT_ATTACHMENT_EMPTY_ERROR);
+	if (bytes.byteLength > CONSENT_ATTACHMENT_MAX_BYTES) throw new Error(CONSENT_ATTACHMENT_SIZE_ERROR);
+	if (!hasPdfHeader(bytes)) throw new Error(CONSENT_ATTACHMENT_PDF_ERROR);
+	const response = await apiFetchBinary(consentAttachmentPath(draftId, declarationId), {
+		method: 'POST', body: bytes, contentType: 'application/pdf', cookies,
+	});
+	if (response.status !== 201) throw new Error(CONFIRMATION_ERROR);
+}
+
+/** Explicit download of the saved consent PDF. Only 200 with an application/pdf media type is returned; anything else is refused. */
+export async function getOralSurgeryConsentAttachment(draftId: string, declarationId: string, cookies: AstroCookies): Promise<Uint8Array<ArrayBuffer>> {
+	if (!validId(draftId) || !validId(declarationId)) throw new Error(CONSENT_ATTACHMENT_ID_ERROR);
+	const response = await apiFetchBinary(consentAttachmentPath(draftId, declarationId), { cookies });
+	const mediaType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+	if (response.status !== 200 || mediaType !== 'application/pdf') throw new Error(CONSENT_DOWNLOAD_ERROR);
+	return new Uint8Array(await response.arrayBuffer());
 }

@@ -100,6 +100,7 @@ let limit = 50;
 let offset = 0;
 let draft: OralSurgeryDraft | null = null;
 let eligible = false;
+let authorStudent = false;
 let unavailable = false;
 let loadError = '';
 let formValues: FormValues | undefined;
@@ -136,7 +137,8 @@ try {
 				const actor = token ? decodeJwt(token) : null;
 				const student = actor?.role === 'estudiante' || actor?.role === 'student';
 				// Presentation only: the backend re-checks authorship and permissions on every write.
-				eligible = !!actor && actor.sub === record.author_id && student && !!actor.permissions?.includes('oral-surgery-drafts:write');
+				authorStudent = !!actor && actor.sub === record.author_id && student;
+				eligible = authorStudent && !!actor?.permissions?.includes('oral-surgery-drafts:write');
 				// A failed save keeps the submitted values with the version they were written against; a conflict shows the stored version.
 				if (retainedValues && !saveFailure?.conflict) {
 					formValues = retainedValues;
@@ -192,6 +194,9 @@ const unknownClosureHint = 'No se pudo confirmar si el encuentro quirúrgico fue
 const editHint = closed ? closedHint : eligible && reportError ? unknownClosureHint : eligible ? ORAL_SURGERY_COPY.editable : ORAL_SURGERY_COPY.readOnly;
 const authorizationStatus = draft && authorization ? authorizationStatusLine(authorization, draft.version) : '';
 const currentDeclaration = consent?.declarations.find((item) => item.id === consent?.current_declaration_id);
+const canUploadConsentAttachment = authorStudent && editable && !!currentDeclaration && !!consent
+	&& consent.draft_version === draft?.version && currentDeclaration.plan_revision === consent.plan_revision;
+const attachmentHref = (declarationId: string) => `/oral-surgery-drafts/${encodeURIComponent(draft!.id)}/consent/${encodeURIComponent(declarationId)}/attachment`;
 // Report actions need a readable, open report and an eligible author.
 const reportActions = !!draft && !reportError && !closed && eligible;
 const currentAuthorizationId = authorization?.current_authorization_id ?? null;
@@ -244,7 +249,7 @@ const reportSaveHref = actionHrefWithContext(actions.saveOralSurgeryOperativeRep
 				<p>Versión guardada: <strong>{draft.version}</strong></p>
 			</header>
 			{saved && <p class="success" role="status">Borrador guardado.</p>}
-			{declared && <p class="success" role="status">Declaración registrada. No es una firma electrónica y no se adjuntó ningún documento.</p>}
+			{declared && <p class="success" role="status">Declaración en papel registrada. No es una firma electrónica; adjuntar una copia PDF es opcional.</p>}
 			{saveError && <p class="notice error" role="alert">{saveError}</p>}
 			<p class="notice" id="edit-hint">{editHint}</p>
 			<section class="status" aria-labelledby="authorization-title">
@@ -284,6 +289,13 @@ const reportSaveHref = actionHrefWithContext(actions.saveOralSurgeryOperativeRep
 					{consent.declarations.length > 0 && <ol class="declarations">
 						{consent.declarations.map((item) => <li>
 							<p>Declaración {item.id} · versión {item.draft_version} · plan revisión {item.plan_revision} · <time datetime={item.declared_at}>{oralSurgeryTimestampLabel(item.declared_at)}</time></p>
+							{authorStudent && <p><a href={attachmentHref(item.id)}>Descargar copia PDF de esta declaración</a></p>}
+							{canUploadConsentAttachment && item.id === consent.current_declaration_id && <form id="consent-attachment-form" data-upload-url={attachmentHref(currentDeclaration!.id)}>
+								<label>Adjuntar copia PDF firmada en papel (opcional) <input id="consent-attachment-file" type="file" accept="application/pdf,.pdf" required /></label>
+								<button class="button" id="consent-attachment-button" type="button">Guardar copia PDF</button>
+								<p id="consent-attachment-status" role="status" aria-live="polite"></p>
+								<noscript><p>Para adjuntar una copia PDF se necesita JavaScript. La declaración en papel sigue disponible sin adjuntar el documento.</p></noscript>
+							</form>}
 							<details>
 								<summary>Plan declarado</summary>
 								<OralSurgeryReadOnly content={item.treatment_plan ? { treatment_plan: item.treatment_plan } : {}} sections={['treatment_plan']} />
@@ -299,7 +311,7 @@ const reportSaveHref = actionHrefWithContext(actions.saveOralSurgeryOperativeRep
 						<input type="hidden" name="list_limit" value={limit} />
 						<input type="hidden" name="list_offset" value={offset} />
 						{Object.entries(listFilters).map(([key, value]) => <input type="hidden" name={`list_${key}`} value={value} />)}
-						<label class="confirm"><input type="checkbox" name="paper_signed" value="on" required /> Confirmo que el paciente firmó el consentimiento en papel para el plan de tratamiento guardado. No es una firma electrónica y no se adjunta el documento.</label>
+						<label class="confirm"><input type="checkbox" name="paper_signed" value="on" required /> Confirmo que el paciente firmó el consentimiento en papel para el plan de tratamiento guardado. No es una firma electrónica; adjuntar una copia PDF es opcional.</label>
 						<p id="dirty-notice" class="notice error" role="status" hidden>Hay cambios sin guardar. Guardá el borrador antes de declarar el consentimiento.</p>
 						<button id="declare-button" class="button" type="submit">Declarar consentimiento en papel</button>
 					</form>}
@@ -371,6 +383,44 @@ const reportSaveHref = actionHrefWithContext(actions.saveOralSurgeryOperativeRep
 		const declareForm = document.querySelector<HTMLFormElement>('#declare-form');
 		const declareButton = document.querySelector<HTMLButtonElement>('#declare-button');
 		const dirtyNotice = document.querySelector<HTMLElement>('#dirty-notice');
+		const attachmentForm = document.querySelector<HTMLFormElement>('#consent-attachment-form');
+		const attachmentFile = document.querySelector<HTMLInputElement>('#consent-attachment-file');
+		const attachmentButton = document.querySelector<HTMLButtonElement>('#consent-attachment-button');
+		const attachmentStatus = document.querySelector<HTMLElement>('#consent-attachment-status');
+		attachmentButton?.addEventListener('click', async () => {
+			const file = attachmentFile?.files?.[0];
+			if (!file || !attachmentForm || attachmentButton.disabled) {
+				if (!file && attachmentStatus) attachmentStatus.textContent = 'Seleccioná un archivo PDF.';
+				return;
+			}
+			attachmentButton.disabled = true;
+			attachmentStatus!.textContent = 'Enviando el documento…';
+			try {
+				const response = await fetch(attachmentForm.dataset.uploadUrl!, {
+					method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file, redirect: 'error',
+				});
+				if (response.status === 201) {
+					attachmentStatus!.textContent = 'Copia PDF guardada.';
+					return;
+				}
+				if (response.status === 400) attachmentStatus!.textContent = 'El archivo no es un PDF válido.';
+				else if (response.status === 401) attachmentStatus!.textContent = 'Tu sesión venció. Iniciá sesión nuevamente.';
+				else if (response.status === 403) attachmentStatus!.textContent = 'No tenés permiso para adjuntar este documento.';
+				else if (response.status === 404) attachmentStatus!.textContent = 'La declaración no está disponible.';
+				else if (response.status === 409) {
+					attachmentStatus!.textContent = 'La declaración ya tiene una copia o ya no está vigente. Recargá la ficha antes de continuar.';
+					return;
+				} else if (response.status === 413) attachmentStatus!.textContent = 'El archivo supera el máximo de 5 MiB.';
+				else if (response.status === 415) attachmentStatus!.textContent = 'El archivo debe ser un PDF.';
+				else {
+					attachmentStatus!.textContent = 'No se pudo confirmar el envío. Consultá el estado antes de volver a intentarlo.';
+					return;
+				}
+				attachmentButton.disabled = false;
+			} catch {
+				attachmentStatus!.textContent = 'No se pudo confirmar el envío. Consultá el estado antes de volver a intentarlo.';
+			}
+		});
 		let dirty = false;
 		// Declaring attests the saved plan only, so unsaved edits block it until they are saved.
 		const markDirty = () => {
