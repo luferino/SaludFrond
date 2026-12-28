@@ -182,6 +182,21 @@ test('failed POST without GET parameters redisplays only a draft reference and c
 	}
 });
 
+for (const snapshots of [false, true]) {
+	test(`concurrent filtered guards share first owner (${snapshots ? 'established session snapshots' : 'empty shared session'})`, async () => {
+		const sessionID = crypto.randomUUID();
+		const snapshot = () => Object.assign(new Map(), { sessionID });
+		const first = snapshots ? snapshot() : new Map();
+		const last = snapshots ? snapshot() : first;
+		const other = filtered.replace('/1?', '/3?');
+		const redirects = await Promise.all([guard(filtered, undefined, first), guard(other, undefined, last)]);
+		const refs = redirects.map(path => new URL(path, 'https://frontend.invalid').searchParams.get('returnTo'));
+		assert.notEqual(refs[0], refs[1]);
+		assert.equal(await resolveLogin(last, refs[0]), filtered);
+		assert.equal(await resolveLogin(last, refs[1]), other);
+	});
+}
+
 test('independent session snapshots cannot double-consume or restore a reference', async () => {
 	const session = new Map();
 	const url = new URL(await guard(filtered, undefined, session), 'https://frontend.invalid');

@@ -8,6 +8,7 @@ const MAX_PER_OWNER = 8;
 const MAX_PENDING = 1024;
 type Session = APIContext['session'];
 type PendingReturn = {
+	identity: string | symbol;
 	owner: string;
 	expires: number;
 	pathname: string;
@@ -18,6 +19,14 @@ type PendingReturn = {
 // Single Node instance: session snapshots carry only proof of ownership.
 // Restarting the server invalidates every outstanding reference.
 const pending = new Map<string, PendingReturn>();
+const provisional = new WeakMap<NonNullable<Session>, symbol>();
+
+function sessionIdentity(session: NonNullable<Session>) {
+	if (session.sessionID) return session.sessionID;
+	const identity = provisional.get(session) ?? Symbol();
+	provisional.set(session, identity);
+	return identity;
+}
 
 // Match the editor's positive BIGINT IDs without loading clinical API modules on every route.
 function validDraftContextId(value: string): boolean {
@@ -62,7 +71,18 @@ function discard(ref: string) {
 }
 
 async function remember(session: NonNullable<Session>, pathname: string, query: string) {
-	const owner = await session.get<string>(SESSION_KEY) ?? crypto.randomUUID();
+	const stored = await session.get<string>(SESSION_KEY);
+	// After Astro loads the session, choose and publish one proof without yielding.
+	// Other empty snapshots of that session can reuse it while a return is live.
+	const identity = sessionIdentity(session);
+	let owner = stored;
+	for (const entry of pending.values()) {
+		if (entry.identity === identity && entry.expires > Date.now()) {
+			owner = entry.owner;
+			break;
+		}
+	}
+	owner ??= crypto.randomUUID();
 	session.set(SESSION_KEY, owner, { ttl: TTL_SECONDS });
 	const owned: string[] = [];
 	for (const [ref, entry] of pending) {
@@ -79,7 +99,7 @@ async function remember(session: NonNullable<Session>, pathname: string, query: 
 	if (handle && typeof handle === 'object' && 'unref' in handle && typeof handle.unref === 'function') {
 		handle.unref();
 	}
-	pending.set(ref, { owner, pathname, query, expires: Date.now() + TTL_SECONDS * 1000, timer });
+	pending.set(ref, { identity: session.sessionID ?? identity, owner, pathname, query, expires: Date.now() + TTL_SECONDS * 1000, timer });
 	return ref;
 }
 
