@@ -64,8 +64,8 @@ async function evaluate(path, options = {}) {
 		const frontmatter = code.split('---')[1].replace(/^export const prerender[^\n]*\n/m, '');
 		const imports = frontmatter.match(/^import .*;\r?$/gm) ?? [];
 		const returnValue = path === pagePath
-			? '{ state, items, limit, previousOffset, nextOffset, invalidMessage, actionResult }'
-			: '{ success, feedback }';
+			? '{ state, items, limit, previousOffset, nextOffset, invalidMessage, actionResult, careers, careerId }'
+			: '{ success, feedback, selectedCareerId, canCreate }';
 		code = `${imports.join('\n')}\nexport async function render() { ${frontmatter.replace(/^import .*;\r?$/gm, '')}\nreturn ${returnValue}; }`;
 	}
 	const module = await compile(code, new URL(path, root).href);
@@ -74,6 +74,7 @@ async function evaluate(path, options = {}) {
 	return { value, cookies, requests, writes };
 }
 
+const career = { id: 'aaaaaaaa-1111-4111-8111-111111111111', code: 'MED', name: 'Medicina' };
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 test('subjects page sends bounded pagination to authenticated backend and renders the returned page', async () => {
@@ -85,7 +86,7 @@ test('subjects page sends bounded pagination to authenticated backend and render
 	assert.deepEqual(plain(value.items), [{ id: 's-1', name: 'Biología' }]);
 	assert.equal(value.previousOffset, 2);
 	assert.equal(value.nextOffset, null);
-	assert.equal(requests.length, 1);
+	assert.equal(requests.length, 2);
 	assert.equal(requests[0].url, 'https://backend.invalid/subjects?limit=2&offset=4');
 	assert.equal(requests[0].method, 'GET');
 	assert.equal(requests[0].headers.Authorization, 'Bearer operator-token');
@@ -141,7 +142,7 @@ test('empty first and later pages are independent, with return navigation and no
 		assert.deepEqual(plain(value.items), []);
 		assert.equal(value.previousOffset, expectedPrevious);
 		assert.equal(value.nextOffset, null);
-		assert.equal(requests.length, 1);
+		assert.equal(requests.length, 2);
 	}
 	assert.match(component, /No hay asignaturas en esta página/);
 	assert.doesNotMatch(component, /total(?:es)?\s*(?:de|:|=)/i);
@@ -196,20 +197,62 @@ test('subject list provides distinct accessible feedback and bounded navigation 
 	assert.match(component, /var\(--sage\)/);
 });
 
-test('subject creation trims and POSTs only the name with authenticated headers; duplicate names remain allowed', async () => {
+test('career options use authenticated unpaginated catalog and preselect only a matching list context', async () => {
+	const page = await evaluate(pagePath, {
+		url: 'https://frontend.invalid/subjects?career_id=' + career.id.toUpperCase(),
+		responses: [{ items: [], limit: 50, offset: 0 }, { items: [career] }],
+	});
+	assert.equal(page.requests[1].url, 'https://backend.invalid/careers');
+	assert.equal(page.requests[1].method, 'GET');
+	assert.equal(page.requests[1].headers.Authorization, 'Bearer operator-token');
+	assert.deepEqual(plain(page.value.careers), [career]);
+	const form = await evaluate(formPath, { props: page.value });
+	assert.equal(form.value.canCreate, true);
+	assert.equal(form.value.selectedCareerId, career.id);
+	const unmatched = await evaluate(formPath, { props: { careers: [career], careerId: 'bbbbbbbb-1111-4111-8111-111111111111' } });
+	assert.equal(unmatched.value.selectedCareerId, '');
+	const markup = await source(formPath);
+	assert.match(markup, /<label for="subject-career">Carrera/);
+	assert.match(markup, /<select id="subject-career" name="career_id" required/);
+	assert.match(markup, /<button type="submit" disabled=\{!canCreate\}/);
+});
+
+test('empty, malformed or unavailable careers disable creation without losing subjects', async () => {
+	for (const catalog of [{ items: [] }, {}, { items: [{ ...career, id: 'oops' }] }, { status: 403 }, { status: 500 }]) {
+		const page = await evaluate(pagePath, {
+			responses: [{ items: [{ id: 's', name: 'Física' }], limit: 50, offset: 0 }, catalog],
+		});
+		assert.equal(page.value.state, 'success');
+		assert.equal(page.value.items[0].name, 'Física');
+		const form = await evaluate(formPath, { props: page.value });
+		assert.equal(form.value.canCreate, false);
+	}
+});
+
+test('missing or malformed career fails locally', async () => {
+	for (const career_id of [undefined, '', 'bad', null, [career.id]]) {
+		const { value, cookies, requests } = await evaluate(handlerPath);
+		const result = await value.handleCreateSubject({ name: 'Física', career_id }, { cookies });
+		assert.equal(result.success, false);
+		assert.match(result.error, /carrera/i);
+		assert.equal(requests.length, 0);
+	}
+});
+
+test('subject creation trims and POSTs only the name and career_id with authenticated headers; duplicate names remain allowed', async () => {
 	const subject = { id: 'subject-uuid', name: 'Anatomía', created_by: null, created_at: '2025-01-02T03:04:05.000Z' };
 	for (let index = 0; index < 2; index += 1) {
 		const evaluated = await evaluate(handlerPath, {
 			response: subject,
 			status: 201,
 		});
-		const result = await evaluated.value.handleCreateSubject({ name: '  Anatomía  ' }, { cookies: evaluated.cookies });
+		const result = await evaluated.value.handleCreateSubject({ career_id: career.id, name: '  Anatomía  ' }, { cookies: evaluated.cookies });
 		assert.deepEqual(plain(result), { success: true, subject: { id: subject.id, name: subject.name } });
 		assert.equal(evaluated.requests[0].url, 'https://backend.invalid/subjects');
 		assert.equal(evaluated.requests[0].method, 'POST');
 		assert.equal(evaluated.requests[0].responseStatus, 201);
 		assert.equal(evaluated.requests[0].headers.Authorization, 'Bearer operator-token');
-		assert.deepEqual(JSON.parse(evaluated.requests[0].body), { name: 'Anatomía' });
+		assert.deepEqual(JSON.parse(evaluated.requests[0].body), { name: 'Anatomía', career_id: career.id });
 	}
 });
 
@@ -235,14 +278,14 @@ test('create action reports safe feedback for 400, 401, 403, 500, and network fa
 			status,
 			response: { error: { code: 'BACKEND_DETAIL', message: 'unsafe backend detail' } },
 		});
-		const result = await evaluated.value.handleCreateSubject({ name: 'Física' }, { cookies: evaluated.cookies });
+		const result = await evaluated.value.handleCreateSubject({ career_id: career.id, name: 'Física' }, { cookies: evaluated.cookies });
 		assert.equal(result.success, false);
 		assert.match(result.error, new RegExp(message, 'i'));
 		assert.doesNotMatch(result.error, /unsafe backend detail|HTTP 500/);
 		assert.equal(evaluated.cookies.get('session')?.value, status === 401 ? undefined : 'operator-token');
 	}
 	const network = await evaluate(handlerPath, { networkError: true });
-	const result = await network.value.handleCreateSubject({ name: 'Física' }, { cookies: network.cookies });
+	const result = await network.value.handleCreateSubject({ career_id: career.id, name: 'Física' }, { cookies: network.cookies });
 	assert.equal(result.success, false);
 	assert.match(result.error, /conectar/i);
 	assert.equal(network.cookies.get('session').value, 'operator-token');
@@ -261,7 +304,7 @@ test('framework and handler errors both produce visible accessible form feedback
 test('POST success identity survives list 403 and 500 through page and form frontmatter with shared cookies', async () => {
 	const created = { id: 'subject-uuid', name: 'Química', created_by: 'user-1', created_at: '2025-01-02T03:04:05.000Z' };
 	const action = await evaluate(handlerPath, { response: created, status: 201 });
-	const actionData = await action.value.handleCreateSubject({ name: 'Química' }, { cookies: action.cookies });
+	const actionData = await action.value.handleCreateSubject({ career_id: career.id, name: 'Química' }, { cookies: action.cookies });
 	assert.equal(actionData.success, true);
 	assert.equal(action.requests[0].url, 'https://backend.invalid/subjects');
 	assert.equal(action.requests[0].method, 'POST');
@@ -278,7 +321,7 @@ test('POST success identity survives list 403 and 500 through page and form fron
 		assert.equal(page.value.state, status === 403 ? 'denied' : 'failed');
 		assert.equal(page.value.actionResult, actionResult);
 		assert.equal(page.cookies.get('session').value, 'operator-token');
-		assert.equal(page.requests.length, 1);
+		assert.equal(page.requests.length, 2);
 		assert.equal(page.requests[0].method, 'GET');
 		assert.equal(page.requests[0].responseStatus, status);
 		const form = await evaluate(formPath, { props: { result: page.value.actionResult } });

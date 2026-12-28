@@ -6,9 +6,9 @@ import Layout from '../layouts/Layout.astro';
 import '../styles/academic-panels.css';
 import SubjectForm from '../pods/subject/components/SubjectForm.astro';
 import SubjectList from '../pods/subject/components/SubjectList.astro';
-import { listSubjects } from '../pods/subject/api';
+import { listCareerOptions, listSubjects } from '../pods/subject/api';
 import { INVALID_CAREER_CONTEXT, INVALID_LIST_SEARCH, parseCareerContext, parseListSearch } from '../pods/subject/list-search';
-import type { SubjectSummary } from '../pods/subject/api';
+import type { CareerOption, SubjectSummary } from '../pods/subject/api';
 import { academicPaginationNavigation, parseAcademicPagination } from '../shared/academic-api';
 import { getSession } from '../shared/session';
 
@@ -25,6 +25,7 @@ let nextOffset: number | null = null;
 let invalidMessage = 'Revisá los parámetros de paginación.';
 let q = '';
 let careerId = '';
+let careers: CareerOption[] | null = null;
 
 try {
 	const career = parseCareerContext(Astro.url.searchParams);
@@ -37,6 +38,7 @@ try {
 	limit = pagination.limit;
 	const result = await listSubjects(pagination, Astro.cookies, q, careerId);
 	state = result.state;
+	careers = await listCareerOptions(Astro.cookies);
 	if (result.state === 'success') {
 		items = result.page.items;
 		({ previousOffset, nextOffset } = academicPaginationNavigation({
@@ -80,7 +82,7 @@ try {
 				invalidMessage={invalidMessage}
 			/>
 			</div>
-			<SubjectForm result={actionResult} />
+			<SubjectForm result={actionResult} careers={careers} careerId={careerId} />
 		</div>
 	</main>
 </Layout>

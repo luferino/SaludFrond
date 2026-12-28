@@ -144,7 +144,7 @@ export const server = {
 	}),
 	createSubject: defineAction({
 		accept: 'form',
-		input: z.object({ name: z.string().trim().min(1) }),
+		input: z.object({ name: z.string().trim().min(1), career_id: UUID_INPUT }),
 		handler: handleCreateSubject,
 	}),
 	createGroup: defineAction({

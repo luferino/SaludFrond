@@ -1,8 +1,9 @@
 import type { AstroCookies } from 'astro';
-import { createSubject } from '../api';
+import { createSubject, isCareerId } from '../api';
 
 interface SubjectInput {
 	name: unknown;
+	career_id: unknown;
 }
 
 export async function handleCreateSubject(
@@ -13,8 +14,12 @@ export async function handleCreateSubject(
 		return { success: false as const, error: 'Ingresá un nombre para la asignatura.' };
 	}
 
+	if (!isCareerId(input.career_id)) {
+		return { success: false as const, error: 'Seleccioná una carrera válida.' };
+	}
+
 	try {
-		const subject = await createSubject(input.name.trim(), context.cookies);
+		const subject = await createSubject(input.name.trim(), input.career_id, context.cookies);
 		return {
 			success: true as const,
 			subject: { id: subject.id, name: subject.name },
@@ -22,7 +27,7 @@ export async function handleCreateSubject(
 	} catch (error) {
 		if (error && typeof error === 'object' && 'status' in error && typeof error.status === 'number') {
 			if (error.status === 400) {
-				return { success: false as const, error: 'Revisá el nombre e intentá nuevamente.' };
+				return { success: false as const, error: 'Revisá el nombre y la carrera e intentá nuevamente.' };
 			}
 			if (error.status === 403) {
 				return { success: false as const, error: 'Tu sesión no tiene permiso para crear asignaturas.' };
