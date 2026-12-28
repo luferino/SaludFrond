@@ -12,9 +12,9 @@ const pagePath = 'src/pages/auth/login.astro';
 const formPath = 'src/pods/auth/components/LoginForm.astro';
 const form = await source(formPath);
 
-async function evaluate(path, names = [], options = {}) {
+async function loadModule(path, options = {}, names) {
 	const sandbox = vm.createContext({
-		atob, Date, Response,
+		atob, Date, Response, URLSearchParams, token: options.token,
 		Astro: {
 			url: options.url ?? new URL('https://frontend.invalid/auth/login'),
 			redirect: (location) => ({ location }),
@@ -25,8 +25,16 @@ async function evaluate(path, names = [], options = {}) {
 		const output = ts.transpileModule(code, {
 			compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 		}).outputText;
-		const module = new vm.SourceTextModule(output, { context: sandbox, identifier });
+		const module = new vm.SourceTextModule(output, {
+			context: sandbox, identifier, initializeImportMeta(meta) { meta.env = { PROD: false }; },
+		});
 		await module.link(async (specifier, parent) => {
+			if (specifier === 'astro/middleware') {
+				return new vm.SourceTextModule('export const defineMiddleware = handler => handler;', { context: sandbox });
+			}
+			if (specifier.endsWith('/shared/apiClient')) {
+				return new vm.SourceTextModule('export class ApiError {} export const apiFetch = async () => ({ token });', { context: sandbox });
+			}
 			if (specifier === 'astro:actions') {
 				return new vm.SourceTextModule('export const actions = { login: "login-action" };', { context: sandbox });
 			}
@@ -36,6 +44,11 @@ async function evaluate(path, names = [], options = {}) {
 		return module;
 	}
 	const code = await source(path);
+	if (!names) {
+		const module = await compile(code, new URL(path, root).href);
+		await module.evaluate();
+		return module.namespace;
+	}
 	const frontmatter = code.split('---')[1].replace(/^import .*\.astro';\r?$/gm, '')
 		.replace('export const prerender', 'const prerender');
 	const imports = frontmatter.match(/^import .*;\r?$/gm) ?? [];
@@ -46,6 +59,61 @@ async function evaluate(path, names = [], options = {}) {
 	await module.evaluate();
 	return module.namespace.render();
 }
+
+const evaluate = (path, names = [], options) => loadModule(path, options, names);
+const jwt = (exp) => `header.${Buffer.from(JSON.stringify({ exp })).toString('base64url')}.signature`;
+const draft = '/hygiene-preventive-drafts/1';
+const target = `${draft}?assignment_id=2&list_limit=50&list_offset=0`;
+const { onRequest } = await loadModule('src/middleware.ts');
+function guard(path, token) {
+	return onRequest({
+		url: new URL(path, 'https://frontend.invalid'),
+		cookies: { get: () => token && { value: token } },
+		redirect: (location) => location,
+	}, () => 'next');
+}
+
+test('missing and expired sessions round-trip only the draft assignment and page through login', async () => {
+	const token = jwt(Math.floor(Date.now() / 1000) + 3600);
+	const { handleLogin } = await loadModule('src/pods/auth/actions/login.ts', { token });
+	for (const returnTo of ['//evil.invalid', 'https://evil.invalid', '/path?next=https://evil.invalid']) {
+		const result = await handleLogin({ returnTo }, { cookies: { set() {} } });
+		assert.equal(result.returnTo, '/');
+	}
+	for (const session of [undefined, jwt(1)]) {
+		const redirect = await guard(`${target}&_action=save&patient_id=123&list_student_id=456&saved=1&returnTo=https://evil.invalid`, session);
+		assert.equal(redirect, `/auth/login?returnTo=${encodeURIComponent(target)}`);
+		assert.equal(await guard(redirect, session), 'next');
+		const url = new URL(redirect, 'https://frontend.invalid');
+		const { returnTo } = await evaluate(formPath, ['returnTo'], { url });
+		let issued;
+		const cookies = { set: (_, value) => { issued = value; } };
+		const data = await handleLogin({ username: 'student', password: 'fixture', returnTo }, { cookies });
+		const { location } = await evaluate(pagePath, [], { result: { data } });
+		assert.equal(location, target);
+		assert.equal(await guard(location, issued), 'next');
+	}
+});
+
+test('draft exception requires one positive BIGINT assignment and a matching route; pagination is bounded', async () => {
+	const legacy = `${draft}/?assignment_id=9223372036854775807&limit=100&offset=10`;
+	for (const [path, expected] of [
+		[legacy, legacy],
+		[`${target}&limit=99&offset=3`, target],
+		[`${draft}?list_limit=50`, draft],
+		[`${draft}?assignment_id=2&list_limit=0&list_offset=10`, `${draft}?assignment_id=2&list_offset=10`],
+		[`${draft}?assignment_id=2&list_limit=101&list_offset=-1`, `${draft}?assignment_id=2`],
+		[`${draft}?assignment_id=2&limit=1&limit=2&offset=9007199254740992`, `${draft}?assignment_id=2`],
+		[`${draft}?assignment_id=2&assignment_id=3`, draft],
+		[`${draft}?assignment_id=9223372036854775808`, draft],
+		[`${draft}?assignment_id=0&limit=50`, draft],
+		[`${draft}/other?assignment_id=2`, `${draft}/other`],
+		['/hygiene-preventive-drafts/new?assignment_id=2', '/hygiene-preventive-drafts/new'],
+		['/students?assignment_id=2&limit=50', '/students'],
+	]) {
+		assert.equal(await guard(path), `/auth/login?returnTo=${encodeURIComponent(expected)}`, path);
+	}
+});
 
 test('login form preserves exactly two required inputs, the hidden returnTo field, and the forgot-password link', () => {
 	const inputs = [...form.matchAll(/<input\b[^>]*\/>/g)].map(([tag]) => tag);

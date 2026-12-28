@@ -48,13 +48,18 @@ The login action SHALL map failures from the backend error envelope `{ error: { 
 
 ### Requirement: Route Protection and Auth Redirect Targets
 
-The system SHALL protect all routes except the public paths `/auth/login` and `/auth/register`. Unauthenticated requests to protected routes SHALL redirect to `/auth/login?returnTo=<encoded pathname>`. All auth redirects (middleware guard, index page, logout page, register success) MUST target `/auth/login` and MUST NOT reference the non-existent `/login` path.
+The system SHALL protect all routes except the public paths `/auth/login` and `/auth/register`. Unauthenticated requests to protected routes SHALL redirect to `/auth/login?returnTo=<encoded pathname>` by default. Only for `/hygiene-preventive-drafts/<id>` with a positive signed BIGINT draft ID and exactly one positive signed BIGINT `assignment_id`, middleware SHALL include that assignment in the encoded return path. It MAY also carry single valid decimal pagination values (`list_limit` 1–100 and `list_offset` 0–Number.MAX_SAFE_INTEGER, or legacy `limit` and `offset` when no `list_` keys exist). No other query fields SHALL be forwarded by middleware. All auth redirects (middleware guard, index page, logout page, register success) MUST target `/auth/login` and MUST NOT reference the non-existent `/login` path.
 
 #### Scenario: Unauthenticated request to a protected route
 
 - GIVEN the user has no valid session
 - WHEN the user requests a protected route such as `/profile`
 - THEN the middleware redirects to `/auth/login?returnTo=%2Fprofile`
+
+#### Scenario: Draft context survives login without replaying actions
+- GIVEN a missing or expired session
+- WHEN the user visits `/hygiene-preventive-drafts/1?assignment_id=2&list_limit=50&list_offset=0&_action=save`
+- THEN successful login returns to `/hygiene-preventive-drafts/1?assignment_id=2&list_limit=50&list_offset=0`
 
 #### Scenario: No dead /login redirect targets
 
