@@ -1,4 +1,5 @@
-import type { AstroCookies } from 'astro';
+import type { APIContext } from 'astro';
+import { retryDraftReturn } from '../../../shared/loginReturnPath';
 import { ApiError, apiFetch } from '../../../shared/apiClient';
 import { decodeJwt } from '../../../shared/jwt';
 import { setSession } from '../../../shared/session';
@@ -17,7 +18,7 @@ interface LoginResponse {
 
 export async function handleLogin(
 	input: LoginInput,
-	context: { cookies: AstroCookies },
+	context: Pick<APIContext, 'cookies' | 'session'>,
 ) {
 	try {
 		const result = await apiFetch<LoginResponse>('/auth/login', {
@@ -33,16 +34,19 @@ export async function handleLogin(
 			returnTo: sanitizeReturnTo(input.returnTo),
 		};
 	} catch (error) {
+		// Astro's action POST replaces the original GET query. Echo no arbitrary URLs.
+		const retry = await retryDraftReturn(input.returnTo, context.session);
+		const failure = (message: string) => ({ success: false as const, error: message, retry });
 		if (error instanceof ApiError) {
 			if (error.code === 'UNAUTHORIZED') {
-				return { success: false as const, error: 'Credenciales inválidas' };
+				return failure('Credenciales inválidas');
 			}
 			if (error.code === 'BAD_REQUEST') {
-				return { success: false as const, error: error.message };
+				return failure(error.message);
 			}
-			return { success: false as const, error: `HTTP ${error.status}` };
+			return failure(`HTTP ${error.status}`);
 		}
-		return { success: false as const, error: 'Service unavailable' };
+		return failure('Service unavailable');
 	}
 }
 

@@ -48,7 +48,7 @@ The login action SHALL map failures from the backend error envelope `{ error: { 
 
 ### Requirement: Route Protection and Auth Redirect Targets
 
-The system SHALL protect all routes except the public paths `/auth/login` and `/auth/register`. Unauthenticated requests to protected routes SHALL redirect to `/auth/login?returnTo=<encoded pathname>` by default. Only for `/hygiene-preventive-drafts/<id>` with a positive signed BIGINT draft ID and exactly one positive signed BIGINT `assignment_id`, middleware SHALL include that assignment in the encoded return path. It MAY also carry single valid decimal pagination values (`list_limit` 1–100 and `list_offset` 0–Number.MAX_SAFE_INTEGER, or legacy `limit` and `offset` when no `list_` keys exist). No other query fields SHALL be forwarded by middleware. All auth redirects (middleware guard, index page, logout page, register success) MUST target `/auth/login` and MUST NOT reference the non-existent `/login` path.
+The system SHALL protect all routes except the public paths `/auth/login` and `/auth/register`. Unauthenticated requests to protected routes SHALL redirect to `/auth/login?returnTo=<encoded pathname>` by default. Only for `/hygiene-preventive-drafts/<id>` with a positive signed BIGINT draft ID and exactly one positive signed BIGINT `assignment_id`, middleware and student editor backend 401 redirects (actions and reads) SHALL preserve that assignment in the return context. It MAY also carry single valid decimal pagination values (`list_limit` 1–100 and `list_offset` 0–Number.MAX_SAFE_INTEGER, or legacy `limit` and `offset` when no `list_` keys exist). No other incoming query fields SHALL be forwarded to login. Action keys, status flags and nested destinations SHALL NOT be restored. All auth redirects (middleware guard, index page, logout page, register success) MUST target `/auth/login` and MUST NOT reference the non-existent `/login` path.
 
 #### Scenario: Unauthenticated request to a protected route
 
@@ -60,6 +60,13 @@ The system SHALL protect all routes except the public paths `/auth/login` and `/
 - GIVEN a missing or expired session
 - WHEN the user visits `/hygiene-preventive-drafts/1?assignment_id=2&list_limit=50&list_offset=0&_action=save`
 - THEN successful login returns to `/hygiene-preventive-drafts/1?assignment_id=2&list_limit=50&list_offset=0`
+
+#### Scenario: Filtered draft return stays server-side
+- GIVEN a valid draft context with namespaced assignment filters validated as a group by the editor (patient, student, subject or academic group UUIDs)
+- WHEN middleware or an editor action or read requires login
+- THEN only an opaque random UUID reference identifies the return context at login; Astro.session stores only a random ownership proof, separate from the JWT. The standalone Node process keeps contexts in memory for ten minutes (eight per owner, 1024 total, oldest evicted first)
+- AND a rejected credential POST redisplays only an active reference owned by this session for retry; successful login atomically consumes it once, even with concurrent or stale session snapshots, and reconstructs only the validated editor URL, subject to normal authorization
+- AND this requires a single Node instance; restart invalidates pending returns. Lost, expired, missing, foreign or consumed references fall back to `/`; invalid filter groups are omitted without losing independently valid pagination
 
 #### Scenario: No dead /login redirect targets
 

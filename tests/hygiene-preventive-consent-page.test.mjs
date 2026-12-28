@@ -96,6 +96,7 @@ async function renderEditor(options = {}) {
 		Layout: null, Fragment: null,
 		decodeJwt: () => actor,
 		listAssignedPatients: async (page) => ({ items: options.assignments ?? [assignment()], limit: page.limit, offset: page.offset }),
+		loginRedirect: (await importModule('src/shared/loginReturnPath.ts')).loginRedirect,
 		parseAssignmentListCoordinates: listCoordinates.parseAssignmentListCoordinates,
 		assignmentListCarrier: listCoordinates.assignmentListCarrier,
 		assignmentListQuery: listCoordinates.assignmentListQuery,

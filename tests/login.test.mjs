@@ -14,8 +14,9 @@ const form = await source(formPath);
 
 async function loadModule(path, options = {}, names) {
 	const sandbox = vm.createContext({
-		atob, Date, Response, URLSearchParams, token: options.token,
+		atob, crypto, setTimeout, clearTimeout, Date: options.Date ?? Date, Response, URL, URLSearchParams, token: options.token,
 		Astro: {
+			session: options.session,
 			url: options.url ?? new URL('https://frontend.invalid/auth/login'),
 			redirect: (location) => ({ location }),
 			getActionResult: () => options.result,
@@ -32,8 +33,17 @@ async function loadModule(path, options = {}, names) {
 			if (specifier === 'astro/middleware') {
 				return new vm.SourceTextModule('export const defineMiddleware = handler => handler;', { context: sandbox });
 			}
+			if (specifier.endsWith('/shared/loginReturnPath')) {
+				return new vm.SyntheticModule(Object.keys(returns), function () {
+					for (const [name, value] of Object.entries(returns)) this.setExport(name, value);
+				}, { context: sandbox });
+			}
 			if (specifier.endsWith('/shared/apiClient')) {
-				return new vm.SourceTextModule('export class ApiError {} export const apiFetch = async () => ({ token });', { context: sandbox });
+				return new vm.SourceTextModule(`export class ApiError { code = 'UNAUTHORIZED'; }
+					export const apiFetch = async () => {
+						if (!token) throw new ApiError();
+						return { token };
+					};`, { context: sandbox });
 			}
 			if (specifier === 'astro:actions') {
 				return new vm.SourceTextModule('export const actions = { login: "login-action" };', { context: sandbox });
@@ -52,7 +62,7 @@ async function loadModule(path, options = {}, names) {
 	const frontmatter = code.split('---')[1].replace(/^import .*\.astro';\r?$/gm, '')
 		.replace('export const prerender', 'const prerender');
 	const imports = frontmatter.match(/^import .*;\r?$/gm) ?? [];
-	const wrapped = `${imports.join('\n')}\nexport function render() {
+	const wrapped = `${imports.join('\n')}\nexport async function render() {
 		${frontmatter.replace(/^import .*;\r?$/gm, '')}
 		return { ${names.join(', ')} }; }`;
 	const module = await compile(wrapped, new URL(path, root).href);
@@ -64,9 +74,13 @@ const evaluate = (path, names = [], options) => loadModule(path, options, names)
 const jwt = (exp) => `header.${Buffer.from(JSON.stringify({ exp })).toString('base64url')}.signature`;
 const draft = '/hygiene-preventive-drafts/1';
 const target = `${draft}?assignment_id=2&list_limit=50&list_offset=0`;
+// Requests have distinct Astro bindings but share one Node module instance.
+let now = Date.now();
+const returns = await loadModule('src/shared/loginReturnPath.ts', { Date: { now: () => now } });
 const { onRequest } = await loadModule('src/middleware.ts');
-function guard(path, token) {
+function guard(path, token, session) {
 	return onRequest({
+		session,
 		url: new URL(path, 'https://frontend.invalid'),
 		cookies: { get: () => token && { value: token } },
 		redirect: (location) => location,
@@ -115,6 +129,93 @@ test('draft exception requires one positive BIGINT assignment and a matching rou
 	}
 });
 
+const patient = 'a1b2c3d4-e5f6-4890-abcd-ef0123456789';
+const filtered = `${target}&list_patient_id=${patient}`;
+const resolveLogin = async (session, returnTo) => (await evaluate(pagePath, [], {
+	session, result: { data: { success: true, returnTo } },
+})).location;
+
+test('filtered drafts use session-only, expiring, single-use references across the real login flow', async () => {
+	const session = new Map();
+	const url = new URL(await guard(`${filtered}&_action=save&saved=1&returnTo=/other`, undefined, session), 'https://frontend.invalid');
+	const { returnTo } = await evaluate(formPath, ['returnTo'], { url });
+	assert.match(returnTo, /^\/auth\/login\?draft_ref=[a-f0-9-]{36}$/);
+	assert.equal(url.search, '?returnTo=' + encodeURIComponent(returnTo));
+	const second = new URL(await guard(filtered.replace('id=2', 'id=3'), jwt(1), session), url).searchParams.get('returnTo');
+	assert.notEqual(second, returnTo);
+	const { handleLogin } = await loadModule('src/pods/auth/actions/login.ts', { token: jwt(2000000000) });
+	const data = await handleLogin({ returnTo }, { cookies: { set() {} } });
+	assert.equal(await resolveLogin(new Map(), data.returnTo), '/');
+	assert.equal(await resolveLogin(session, data.returnTo + '&next=/other'), '/');
+	assert.equal(await resolveLogin(session, data.returnTo), filtered);
+	assert.equal(await resolveLogin(session, data.returnTo), '/');
+	assert.equal(await resolveLogin(session, second), filtered.replace('id=2', 'id=3'));
+	const stale = new URL(await guard(filtered, undefined, session), url).searchParams.get('returnTo');
+	now += 600001;
+	assert.equal(await resolveLogin(session, stale), '/');
+});
+
+test('failed POST without GET parameters redisplays only a draft reference and can retry', async () => {
+	const session = new Map();
+	const url = new URL(await guard(filtered, undefined, session), 'https://frontend.invalid');
+	const { returnTo } = await evaluate(formPath, ['returnTo'], { url });
+	const post = new URL('?_action=login', url);
+	const { handleLogin } = await loadModule('src/pods/auth/actions/login.ts');
+	const credentials = { username: 'student', password: 'invalid' };
+	const cookies = { set() {} };
+	const foreign = await handleLogin({ ...credentials, returnTo }, { cookies, session: new Map() });
+	assert.equal(foreign.retry, undefined);
+	for (const value of [target, returnTo + '&next=/other', '/auth/login?draft_ref=invalid', returnTo]) {
+		const data = await handleLogin({ ...credentials, returnTo: value }, { cookies, session });
+		assert.equal(data.success, false);
+		const options = { session, url: post, result: { data } };
+		assert.equal((await evaluate(pagePath, [], options)).location, undefined);
+		const retry = await evaluate(formPath, ['returnTo'], options);
+		if (value !== returnTo) {
+			assert.equal(retry.returnTo, '/');
+			continue;
+		}
+		assert.equal(retry.returnTo, returnTo);
+		const accepted = await loadModule('src/pods/auth/actions/login.ts', { token: jwt(2000000000) });
+		const success = await accepted.handleLogin({ ...credentials, password: 'fixture', ...retry }, { cookies, session });
+		assert.equal((await evaluate(pagePath, [], { session, url: post, result: { data: success } })).location, filtered);
+	}
+});
+
+test('independent session snapshots cannot double-consume or restore a reference', async () => {
+	const session = new Map();
+	const url = new URL(await guard(filtered, undefined, session), 'https://frontend.invalid');
+	const ref = url.searchParams.get('returnTo');
+	const stale = structuredClone(session);
+	const restarted = await loadModule('src/shared/loginReturnPath.ts');
+	assert.equal(await restarted.consumeLoginReturn(ref, session), '/');
+	const results = await Promise.all([resolveLogin(structuredClone(session), ref), resolveLogin(structuredClone(session), ref)]);
+	assert.deepEqual(results.sort(), ['/', filtered]);
+	await guard(filtered, undefined, stale);
+	assert.equal(await resolveLogin(stale, ref), '/');
+	assert.ok(!JSON.stringify([...session]).includes(patient));
+});
+
+test('the newest eight filtered tabs retain valid filters independently of bad pagination', async () => {
+	const session = new Map();
+	const refs = [];
+	const path = filtered.replace('list_limit=50', 'list_limit=101') + '&list_subject_id=' + patient;
+	for (let n = 0; n < 9; n++) {
+		refs.push(new URL(await guard(path, undefined, session), 'https://frontend.invalid').searchParams.get('returnTo'));
+	}
+	assert.equal(await resolveLogin(session, refs[0]), '/');
+	assert.equal(await resolveLogin(session, refs[1]), path.replace('list_limit=101&', ''));
+});
+
+test('malformed filters are dropped together; unrelated routes never create draft references', async () => {
+	const session = new Map();
+	for (const extra of ['list_patient_id=' + patient, 'list_unknown=x', 'list_student_id=bad', 'list_subject_id[]=x']) {
+		assert.equal(await guard(filtered + '&' + extra, undefined, session), '/auth/login?returnTo=' + encodeURIComponent(target));
+	}
+	assert.equal(await guard(filtered.replace(draft, '/students'), undefined, session), '/auth/login?returnTo=%2Fstudents');
+	assert.equal(session.size, 0);
+});
+
 test('login form preserves exactly two required inputs, the hidden returnTo field, and the forgot-password link', () => {
 	const inputs = [...form.matchAll(/<input\b[^>]*\/>/g)].map(([tag]) => tag);
 	assert.deepEqual(inputs, [
@@ -161,7 +262,7 @@ test('login page keeps prerender disabled and redirects only when the action sup
 		const { prerender } = await evaluate(pagePath, ['prerender'], { result });
 		assert.equal(prerender, false);
 	}
-	const { location } = await evaluate(pagePath, ['prerender'], { result: { data: { returnTo: '/students' } } });
+	const { location } = await evaluate(pagePath, ['prerender'], { result: { data: { success: true, returnTo: '/students' } } });
 	assert.equal(location, '/students');
 });
 
