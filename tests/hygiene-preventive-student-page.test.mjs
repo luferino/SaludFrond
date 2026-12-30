@@ -69,6 +69,7 @@ async function renderEditor(options = {}) {
 	const actor = options.actor ?? student();
 	const token = 'session-token';
 	const Astro = {
+		session: options.session,
 		params: { id: largeId }, url: new URL(options.url ?? EDIT_URL, 'https://fixture.invalid'),
 		cookies: { get: (name) => (name === 'session' ? { value: token } : undefined), set() {}, delete() {} },
 		getActionResult: (action) => (action === actionStub ? options.result : undefined),
@@ -104,6 +105,7 @@ async function renderEditor(options = {}) {
 		Layout: null, Fragment: null,
 		decodeJwt: () => actor,
 		listAssignedPatients: async (page) => ({ items: options.assignments ?? [assignment()], limit: page.limit, offset: page.offset }),
+		loginRedirect: (await importModule('src/shared/loginReturnPath.ts')).loginRedirect,
 		parseAssignmentListCoordinates: listCoordinates.parseAssignmentListCoordinates,
 		assignmentListCarrier: listCoordinates.assignmentListCarrier,
 		assignmentListQuery: listCoordinates.assignmentListQuery,
@@ -258,6 +260,19 @@ test('D4 an uncertain save tells the student to reload before editing again', as
 		result: { data: { success: false, uncertain: true, conflict: false, error: 'No se pudo confirmar el guardado. Recargá la página para ver la versión guardada antes de volver a editar.', expected_version: '3', values: {} } },
 	});
 	assert.match(page.html, /No se pudo confirmar el guardado\. Recargá la página/);
+});
+
+test('401 returns strip action, status and nested targets; filtered reads use private references', async () => {
+	const url = `${EDIT_URL}&_action=save&saved=1&returnTo=/other`;
+	const result = { data: { success: false, error: 'Tu sesión venció.' } };
+	for (const options of [{ result }, { readStatus: 401 }, { consentStatus: 401 }, { procedureStatus: 401 }]) {
+		const page = await renderEditor({ url, ...options });
+		assert.equal(page.html, `REDIRECT:/auth/login?returnTo=${encodeURIComponent(EDIT_URL)}`);
+	}
+	const session = new Map();
+	const page = await renderEditor({ url: `${url}&list_patient_id=${patientId}`, readStatus: 401, session });
+	assert.match(decodeURIComponent(page.html), /^REDIRECT:\/auth\/login\?returnTo=\/auth\/login\?draft_ref=[a-f0-9-]{36}$/);
+	assert.equal(session.size, 1);
 });
 
 test('D4 an expired session during save redirects to login', async () => {

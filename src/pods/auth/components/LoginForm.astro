@@ -3,7 +3,9 @@ import { actions } from 'astro:actions';
 import PasswordToggle from '../../../components/PasswordToggle.astro';
 
 const result = Astro.getActionResult(actions.login);
-const returnTo = Astro.url.searchParams.get('returnTo') ?? '/';
+const returnTo = result?.data?.success === false
+	? result.data.retry ?? '/'
+	: Astro.url.searchParams.get('returnTo') ?? '/';
 ---
 
 <form method="POST" action={actions.login} use:form aria-labelledby="login-form-title" aria-describedby="login-required-hint">

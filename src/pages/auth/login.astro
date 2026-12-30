@@ -3,12 +3,13 @@ export const prerender = false;
 
 import Layout from '../../layouts/Layout.astro';
 import LoginForm from '../../pods/auth/components/LoginForm.astro';
+import { consumeLoginReturn } from '../../shared/loginReturnPath';
 import { actions } from 'astro:actions';
 
 const result = Astro.getActionResult(actions.login);
 
-if (result?.data?.returnTo) {
-	return Astro.redirect(result.data.returnTo);
+if (result?.data?.success && result.data.returnTo) {
+	return Astro.redirect(await consumeLoginReturn(result.data.returnTo, Astro.session));
 }
 ---
 

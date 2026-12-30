@@ -64,7 +64,7 @@ const stubbedModules = {
 /** `realModules` names stubbed specifiers the caller needs compiled for real (the Astro schema tests). */
 export async function loadRegisteredActions(fetchImpl, { realModules = [] } = {}) {
   const requests = [];
-  const sandbox = vm.createContext({ URL, URLSearchParams, Response, Error, Date, BigInt, atob, fetch: async (url, init = {}) => {
+  const sandbox = vm.createContext({ crypto, setTimeout, clearTimeout, URL, URLSearchParams, Response, Error, Date, BigInt, atob, fetch: async (url, init = {}) => {
     requests.push({ url, ...init, body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body });
     return fetchImpl(url, init);
   } });

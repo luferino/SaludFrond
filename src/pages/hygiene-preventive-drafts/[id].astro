@@ -3,6 +3,7 @@ export const prerender = false;
 import HygienePatientHeader from '../../components/clinical/HygienePatientHeader.astro';
 import { actions, isInputError } from 'astro:actions';
 import Layout from '../../layouts/Layout.astro';
+import { loginRedirect } from '../../shared/loginReturnPath';
 import { ApiError } from '../../shared/apiClient';
 import { listAssignedPatients } from '../../pods/patient-assignment/api';
 import { assignmentListCarrier, assignmentListQuery, parseAssignmentListCoordinates } from '../../pods/patient-assignment/list-coordinates';
@@ -28,7 +29,7 @@ const assignmentParams = search.getAll('assignment_id');
 const assignmentId = assignmentParams.length === 1 ? assignmentParams[0] : '';
 let listFilters: ReturnType<typeof parseAssignmentListCoordinates>['filters'] = {};
 Astro.response.headers.set('Cache-Control', 'no-store');
-const loginRedirect = `/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`;
+const redirectToLogin = async () => Astro.redirect(await loginRedirect(Astro));
 
 function actionReturnParams(data: { assignment_id: string; limit: string; offset: string; list_filters?: ReturnType<typeof parseAssignmentListCoordinates>['filters'] }, flag = 'saved') {
 	const params = new URLSearchParams({ assignment_id: data.assignment_id });
@@ -52,7 +53,7 @@ if (saveData?.success) {
 const saveFailure = saveData?.success === false ? saveData : undefined;
 let saveError = saveFailure?.error ?? '';
 if (saveResult?.error) saveError = isInputError(saveResult.error) ? HYGIENE_COPY.formInput : HYGIENE_COPY.saveUncertain;
-if (/sesión venció/i.test(saveError)) return Astro.redirect(loginRedirect);
+if (/sesión venció/i.test(saveError)) return redirectToLogin();
 
 const consentResult = Astro.getActionResult(actions.declareHygieneConsent);
 const consentData = consentResult?.data;
@@ -68,7 +69,7 @@ if (consentResult?.error) {
 	consentUncertain = !isInputError(consentResult.error);
 	consentError = consentUncertain ? HYGIENE_CONSENT_COPY.uncertain : HYGIENE_CONSENT_COPY.consentInput;
 }
-if (/sesión venció/i.test(consentError)) return Astro.redirect(loginRedirect);
+if (/sesión venció/i.test(consentError)) return redirectToLogin();
 // The signer values the student typed, kept when a declaration is rejected.
 const consentFields = consentFailure?.values ?? { signer: '', signer_name: '', signer_document: '' };
 // Procedure log (D4): a success redirects with its return carriers before any read; a failure keeps its values for the page.
@@ -80,7 +81,7 @@ if (procedureData?.success) {
 const procedureFailure = procedureData?.success === false ? procedureData : undefined;
 let procedureError = procedureFailure?.error ?? '';
 if (procedureResult?.error) procedureError = isInputError(procedureResult.error) ? HYGIENE_PROCEDURE_COPY.formInput : HYGIENE_PROCEDURE_COPY.frameworkUncertain;
-if (/sesión venció/i.test(procedureError)) return Astro.redirect(loginRedirect);
+if (/sesión venció/i.test(procedureError)) return redirectToLogin();
 
 // Values the student submitted and the browser never saved; they are never sent again with the current version.
 const retainedValues = saveFailure?.values;
@@ -145,7 +146,7 @@ try {
 		}
 	}
 } catch (error) {
-	if (error instanceof ApiError && error.status === 401) return Astro.redirect(loginRedirect);
+	if (error instanceof ApiError && error.status === 401) return redirectToLogin();
 	if (error instanceof ApiError && error.status === 404) unavailable = true;
 	else loadError = 'No se pudo verificar este borrador. Volvé a la lista antes de intentar otra acción.';
 }

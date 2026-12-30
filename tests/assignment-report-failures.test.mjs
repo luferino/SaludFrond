@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { loadRegisteredActions } from './helpers/clinical-form-submit.mjs';
 import { buildAssignmentReportXlsx } from '../src/pods/assignment-report/xlsx.ts';
 
 const require = createRequire(import.meta.resolve('astro/package.json'));
@@ -119,9 +120,11 @@ test('the actual middleware redirects missing and expired sessions by pathname o
   const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports = {};
   const calls = [];
+  const { importModule } = await loadRegisteredActions(assert.fail);
   const modules = {
     'astro/middleware': { defineMiddleware: (handler) => handler },
     './shared/jwt': { isTokenValid: (token) => token === 'valid' },
+    './shared/loginReturnPath': await importModule('src/shared/loginReturnPath.ts'),
     './shared/session': { getSession: (cookies) => cookies.get('session')?.value ?? null },
   };
   new Function('exports', 'require', js)(exports, (name) => modules[name]);
