@@ -155,6 +155,28 @@ test('filtered drafts use session-only, expiring, single-use references across t
 	assert.equal(await resolveLogin(session, stale), '/');
 });
 
+test('session read failures drop private context without disrupting login', async (t) => {
+	const session = new Map();
+	const returnTo = new URL(await guard(filtered, undefined, session), 'https://frontend.invalid').searchParams.get('returnTo');
+	session.get = async () => { throw new Error('store unavailable'); };
+	const context = { session, cookies: { set() {} } };
+	const action = 'src/pods/auth/actions/login.ts';
+	await t.test('initial redirect', async () => {
+		assert.equal(await guard(filtered, undefined, session), '/auth/login?returnTo=%2F');
+	});
+	await t.test('success redirects home', async () => {
+		const { handleLogin } = await loadModule(action, { token: jwt(2000000000) });
+		const data = await handleLogin({ returnTo }, context);
+		assert.equal(await resolveLogin(session, data.returnTo), '/');
+	});
+	await t.test('rejection preserves error without retry', async () => {
+		const { handleLogin } = await loadModule(action);
+		const failure = await handleLogin({ returnTo }, context);
+		assert.equal(failure.error, (await handleLogin({}, context)).error);
+		assert.equal(failure.retry, undefined);
+	});
+});
+
 test('failed POST without GET parameters redisplays only a draft reference and can retry', async () => {
 	const session = new Map();
 	const url = new URL(await guard(filtered, undefined, session), 'https://frontend.invalid');

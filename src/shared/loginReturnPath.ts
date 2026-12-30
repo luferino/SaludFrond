@@ -71,7 +71,12 @@ function discard(ref: string) {
 }
 
 async function remember(session: NonNullable<Session>, pathname: string, query: string) {
-	const stored = await session.get<string>(SESSION_KEY);
+	let stored;
+	try {
+		stored = await session.get<string>(SESSION_KEY);
+	} catch {
+		return '/';
+	}
 	// After Astro loads the session, choose and publish one proof without yielding.
 	// Other empty snapshots of that session can reuse it while a return is live.
 	const identity = sessionIdentity(session);
@@ -83,7 +88,8 @@ async function remember(session: NonNullable<Session>, pathname: string, query: 
 		}
 	}
 	owner ??= crypto.randomUUID();
-	session.set(SESSION_KEY, owner, { ttl: TTL_SECONDS });
+	try { session.set(SESSION_KEY, owner, { ttl: TTL_SECONDS }); }
+	catch { return '/'; }
 	const owned: string[] = [];
 	for (const [ref, entry] of pending) {
 		if (entry.owner === owner) owned.push(ref);
@@ -105,7 +111,12 @@ async function remember(session: NonNullable<Session>, pathname: string, query: 
 
 async function ownedReturn(ref: string, session: Session, consume: boolean) {
 	if (!session || !ref.startsWith(REFERENCE)) return;
-	const owner = await session.get<string>(SESSION_KEY);
+	let owner;
+	try {
+		owner = await session.get<string>(SESSION_KEY);
+	} catch {
+		return;
+	}
 	// No await between lookup and deletion: even stale snapshots can win only once.
 	const entry = pending.get(ref);
 	if (!entry || entry.owner !== owner || entry.expires <= Date.now()) return;
