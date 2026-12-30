@@ -34,8 +34,13 @@ async function render(query, options = {}) {
   actions: { createTeacherAssignment: 'create' }, Layout: {}, Fragment: (props) => props.children, ApiError: class ApiError extends Error { constructor(status) { super('error'); this.status = status; } },
   getSession: () => 'token', parseTeacherAssignmentPagination: (params) => ({ limit: Number(params.get('limit') ?? 50), offset: Number(params.get('offset') ?? 0) }), parseTeacherAssignmentFilters: (params) => ({ q: params.get('q')?.trim() ?? '' }),
   listTeacherContexts: async (pagination) => { requests.push('contexts'); return page(options.emptyContexts ? [] : [contextItem], pagination); },
-  listTeacherStudents: async (pagination) => { requests.push('students'); return page(options.emptyStudents ? [] : [{ student_habilitation_id: patient, student_id: patient, nombres: 'Ana', apellidos: 'Pérez' }], pagination); },
+  listTeacherStudents: async (pagination) => { requests.push('students'); return page(options.emptyStudents ? [] : [{ student_habilitation_id: patient, student_id: subject, nombres: 'Ana', apellidos: 'Pérez' }], pagination); },
   listAvailablePatients: async (pagination) => { requests.push('patients'); return page(options.emptyPatients ? [] : [{ patient_id: patient, nombres: 'Luis', apellidos: 'Díaz' }], pagination); },
+  listTeacherPatients: async (pagination, cookies, filters) => {
+   requests.push({ pagination, filters, authenticated: cookies === Astro.cookies });
+   if (options.activeStatus) throw new mocks.ApiError(options.activeStatus);
+   return page(options.active ?? [], pagination);
+  },
   $$createAstro: () => ({}), $$createComponent: (component) => component,
   $$render: async (strings, ...values) => { let output = ''; for (let index = 0; index < strings.length; index++) output += strings[index] + await html(values[index]); return output; },
   $$renderComponent: async (_result, _name, _props, _slots, slots) => slots?.default ? slots.default() : '',
@@ -50,6 +55,56 @@ async function render(query, options = {}) {
 }
 
 const contextQuery = `context=${subject}:${group}&current_context=${subject}:${group}`;
+const active = {
+ id: '9223372036854775807', subject_id: subject, academic_group_id: group,
+ patient_id: '44444444-4444-4444-8444-444444444444', nombres: 'María', apellidos: 'Ríos',
+ student_habilitation_id: patient,
+};
+
+test('active assignments use only the verified context and identify patient, assignment and matched student', async () => {
+ const result = await render(`${contextQuery}&q=Ana&active_limit=1&active_offset=2&patient_offset=50`, { active: [active] });
+ assert.deepEqual(result.requests.at(-1), {
+  pagination: { limit: 1, offset: 2 }, authenticated: true,
+  filters: { subject_id: subject, academic_group_id: group },
+ });
+ const section = result.html.split('Asignaciones activas')[1]?.split('</section>')[0] ?? '';
+ assert.match(section, /María Ríos/);
+ assert.match(section, /#9223372036854775807/);
+ assert.match(section, /Ana Pérez/);
+ assert.match(section, /active_offset=3/);
+ assert.match(section, /patient_offset=50/);
+ assert.doesNotMatch(section, /<button/);
+});
+
+test('unverified context skips assignments and a context change resets their page', async () => {
+ const unverified = await render(`context=${subject}:${patient}`, { active: [active] });
+ assert.deepEqual(unverified.requests, ['contexts']);
+ assert.doesNotMatch(unverified.html, /Asignaciones activas/);
+ const changed = await render(`context=${subject}:${group}&current_context=${subject}:${patient}&active_offset=50`);
+ assert.deepEqual(changed.requests.at(-1).pagination, { limit: 50, offset: 0 });
+});
+
+test('student profile IDs do not substitute for habilitations; empty pages allow going back', async () => {
+ const result = await render(contextQuery, { active: [{ ...active, student_habilitation_id: subject }] });
+ const section = result.html.split('Asignaciones activas')[1];
+ assert.match(section, /Nombre no disponible/);
+ assert.doesNotMatch(section, /Ana Pérez/);
+ const empty = await render(contextQuery + '&active_offset=50');
+ assert.match(empty.html, /No hay asignaciones activas[\s\S]*active_offset=0[^>]*>Anterior</);
+});
+
+test('denied or mismatched results never expose patients or disable creation', async () => {
+ for (const [options, message] of [
+  [{ activeStatus: 403 }, /No tenés permiso/],
+  [{ active: [active, { ...active, academic_group_id: patient }] }, /No se pudieron cargar/],
+  [{ active: [{ ...active, subject_id: patient }] }, /No se pudieron cargar/],
+ ]) {
+  const result = await render(contextQuery, options);
+  assert.match(result.html, message);
+  assert.doesNotMatch(result.html, /María Ríos/);
+  assert.match(result.html, /<button type="submit"(?![^>]*disabled)[^>]*>Crear asignación/);
+ }
+});
 
 test('compiled teacher page renders bounded Previous navigation for empty selector pages', async () => {
  for (const [query, empty, label] of [

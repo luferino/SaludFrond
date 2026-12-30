@@ -27,6 +27,11 @@ async function executePage(search = '', options = {}) {
  const mocks = {
   actions:{ createTeacherAssignment:'create-action' }, Layout:{}, ApiError: class ApiError extends Error { constructor(status){super('error');this.status=status;} },
   getSession:()=> 'session-token', parseTeacherAssignmentFilters: (params) => ({ q: params.get('q')?.trim() ?? '' }), parseTeacherAssignmentPagination: (params) => { const get=(key,d)=>{const v=params.getAll(key); if(v.length>1|| (v.length===1&&!/^[0-9]+$/.test(v[0])))throw Error('invalid pagination'); const n=v.length?Number(v[0]):d; if(n>(key==='limit'?100:10000)||n<(key==='limit'?1:0))throw Error('invalid pagination');return n;};return {limit:get('limit',50),offset:get('offset',0)}; },
+  listTeacherPatients: async ({limit, offset}) => {
+   requests.push(['active', {limit, offset}]);
+   if (options.activeStatus) throw new mocks.ApiError(options.activeStatus);
+   return page([], limit, offset);
+  },
   listTeacherContexts: async (pagination) => { requests.push(['contexts',pagination]); if(options.contextStatus)throw new mocks.ApiError(options.contextStatus); return page(contextItems.slice(pagination.offset,pagination.offset+pagination.limit),pagination.limit,pagination.offset); },
   listTeacherStudents: async (query) => { requests.push(['students',query]); if(options.studentStatus)throw new mocks.ApiError(options.studentStatus); return page(options.emptyStudents?[]:[{student_habilitation_id:ids.habilitation,student_id:ids.student,nombres:'Ana',apellidos:'Pérez'}],query.limit,query.offset); },
   listAvailablePatients: async (query) => { requests.push(['patients',query]); if(options.patientStatus)throw new mocks.ApiError(options.patientStatus); return page(options.emptyPatients?[]:[{patient_id:ids.patient,nombres:'Luis',apellidos:'Díaz'}],query.limit,query.offset); },
@@ -179,6 +184,17 @@ test('selector pages show only valid previous/next links, including empty-page p
  const secondContext = `${ids.subject}:cccccccc-cccc-4ccc-8ccc-dddddddddddd`;
  const changed = await executePage(`context=${ids.subject}:${ids.group}&current_context=${secondContext}&student_limit=7&student_offset=14&patient_limit=9&patient_offset=27`);
  assert.deepEqual(changed.value.studentPage,{limit:50,offset:0}); assert.deepEqual(changed.value.patientPage,{limit:50,offset:0});
+});
+
+test('active assignment pagination is bounded and 401 redirects with the full query', async () => {
+ const query = `context=${ids.subject}:${ids.group}&current_context=${ids.subject}:${ids.group}`;
+ for (const invalid of ['active_offset=10001','active_limit=0','active_limit=1&active_limit=2']) {
+  const result = await executePage(`${query}&${invalid}`);
+  assert.notEqual(result.value.queryError, '');
+  assert.equal(result.requests.some(([kind]) => kind === 'active'), false);
+ }
+ const expired = await executePage(query, {activeStatus:401});
+ assert.equal(expired.value.redirect, `/auth/login?returnTo=${encodeURIComponent('/teacher-assignments?' + query)}`);
 });
 
 test('401 selector responses redirect to login and stop remaining dependent requests', async () => {
