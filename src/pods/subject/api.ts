@@ -1,7 +1,7 @@
 import type { AstroCookies } from 'astro';
 import { apiFetch, ApiError } from '../../shared/apiClient';
 import type { AcademicPage, AcademicPagination } from '../../shared/academic-api';
-import { listingSearchQuery, parseListSearch } from './list-search';
+import { listingSearchQuery, parseCareerContext, parseListSearch } from './list-search';
 
 export interface SubjectSummary {
 	id: string;
@@ -15,10 +15,34 @@ export interface CreatedSubject {
 	created_at: string;
 }
 
-export async function createSubject(name: string, cookies: AstroCookies): Promise<CreatedSubject> {
+export interface CareerOption {
+	id: string;
+	code: string;
+	name: string;
+}
+
+export function isCareerId(value: unknown): value is string {
+	return typeof value === 'string' && parseCareerContext(new URLSearchParams({ career_id: value })).valid;
+}
+
+export async function listCareerOptions(cookies: AstroCookies): Promise<CareerOption[] | null> {
+	try {
+		const catalog = await apiFetch<{ items: CareerOption[] }>('/careers', { cookies });
+		if (!Array.isArray(catalog?.items) || !catalog.items.every((item) =>
+			isCareerId(item?.id) && typeof item.code === 'string'
+			&& typeof item.name === 'string' && item.name.trim().length > 0
+		)) return null;
+		return catalog.items;
+	} catch (error) {
+		if (error instanceof ApiError && error.status === 401) throw error;
+		return null;
+	}
+}
+
+export async function createSubject(name: string, careerId: string, cookies: AstroCookies): Promise<CreatedSubject> {
 	return apiFetch<CreatedSubject>('/subjects', {
 		method: 'POST',
-		body: { name: name.trim() },
+		body: { name: name.trim(), career_id: careerId },
 		cookies,
 	});
 }

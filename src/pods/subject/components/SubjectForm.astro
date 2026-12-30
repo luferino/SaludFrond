@@ -1,7 +1,11 @@
 ---
 import { actions } from 'astro:actions';
 
+import type { CareerOption } from '../api';
+
 interface Props {
+	careers: CareerOption[] | null;
+	careerId: string;
 	result?: {
 		data?: {
 			success?: boolean;
@@ -12,7 +16,9 @@ interface Props {
 	};
 }
 
-const { result } = Astro.props;
+const { result, careers, careerId = '' } = Astro.props;
+const canCreate = Boolean(careers?.length);
+const selectedCareerId = careers?.find(({ id }) => id.toLowerCase() === careerId.toLowerCase())?.id ?? '';
 const success = result?.data?.success ? result.data.subject : undefined;
 const feedback = result?.error?.message ?? result?.data?.error;
 ---
@@ -39,7 +45,23 @@ const feedback = result?.error?.message ?? result?.data?.error;
 			/>
 			<p class="hint" id="subject-name-hint">Ingresá el nombre de la asignatura. Se permiten nombres repetidos.</p>
 		</div>
-		<button type="submit">Crear asignatura</button>
+		<div class="field">
+			<label for="subject-career">Carrera</label>
+			<select id="subject-career" name="career_id" required disabled={!canCreate}>
+				<option value="">Seleccioná una carrera</option>
+				{careers?.map((career) => (
+					<option value={career.id} selected={career.id === selectedCareerId}>
+						{career.name} ({career.code})
+					</option>
+				))}
+			</select>
+			{!canCreate && (
+				<p class="error" role="status">
+					{careers ? 'No hay carreras disponibles para crear asignaturas.' : 'No se pudieron cargar las carreras. Volvé a intentarlo más tarde.'}
+				</p>
+			)}
+		</div>
+		<button type="submit" disabled={!canCreate}>Crear asignatura</button>
 	</form>
 </section>
 
@@ -58,7 +80,7 @@ const feedback = result?.error?.message ?? result?.data?.error;
 	form { display: grid; gap: 1.25rem; }
 	.field { display: grid; gap: 0.4rem; min-width: 0; }
 	label { font-size: 0.875rem; font-weight: 600; }
-	input {
+	input, select {
 		width: 100%;
 		min-width: 0;
 		min-height: 46px;
@@ -69,7 +91,7 @@ const feedback = result?.error?.message ?? result?.data?.error;
 		color: var(--ink);
 		font: inherit;
 	}
-	input:focus-visible, button:focus-visible { outline: 3px solid var(--rust); outline-offset: 3px; }
+	input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px solid var(--rust); outline-offset: 3px; }
 	.hint { margin: 0; color: var(--muted); font-size: 0.75rem; }
 	button {
 		min-height: 46px;
@@ -83,7 +105,8 @@ const feedback = result?.error?.message ?? result?.data?.error;
 		font-weight: 600;
 		cursor: pointer;
 	}
-	button:hover { background: var(--rust-deep); }
+	button:disabled { opacity: 0.65; cursor: not-allowed; }
+	button:enabled:hover { background: var(--rust-deep); }
 	.success, .error { margin: 0 0 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
 	.success { background: var(--sage-soft); border-color: var(--sage); }
 	.error { color: var(--rust-deep); background: var(--rust-soft); border-color: var(--rust-line); }
