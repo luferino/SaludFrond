@@ -8,6 +8,40 @@ import { getSession } from '../shared/session';
 import { listAvailablePatients, listTeacherContexts, listTeacherStudents, parseTeacherAssignmentFilters, parseTeacherAssignmentPagination } from '../pods/teacher-assignment/api';
 
 Astro.response.headers.set('Cache-Control', 'no-store');
+const endResult = Astro.getActionResult(actions.endTeacherAssignment);
+if (endResult) {
+ const data = endResult.data;
+ const params = new URLSearchParams();
+ if (data && 'context' in data && data.context) {
+  params.set('context', data.context);
+  params.set('current_context', data.context);
+  for (const key of ['limit','offset','active_limit','active_offset','student_limit','student_offset','patient_limit','patient_offset'] as const) {
+   params.set(key, String(data[key]));
+  }
+ }
+ const target = '/teacher-assignments?' + params;
+ if (data?.outcome === 'expired') return Astro.redirect(`/auth/login?returnTo=${encodeURIComponent(target)}`, 303);
+ if (data && 'q' in data && data.q) params.set('q', data.q);
+ // Keep the outcome out of user-editable links and separate concurrent submissions.
+ const notice = crypto.randomUUID();
+ Astro.cookies.set('end-' + notice, data?.outcome ?? 'uncertain', {
+  httpOnly: true, sameSite: 'lax', path: '/teacher-assignments', maxAge: 60,
+ });
+ params.set('notice', notice);
+ return Astro.redirect('/teacher-assignments?' + params, 303);
+}
+const endMessages = new Map([
+ ['ended', 'Asignación finalizada correctamente.'],
+ ['invalid', 'Revisá la selección, el motivo y la confirmación.'],
+ ['denied', 'No tenés permiso para finalizar esta asignación.'],
+ ['conflict', 'La asignación o el estudiante cambió. Revisá la lista actualizada.'],
+ ['unavailable', 'No se pudo verificar la asignación. No se envió la solicitud.'],
+ ['uncertain', 'No se pudo confirmar la finalización. Verificá el estado antes de volver a intentarlo.'],
+]);
+const notice = Astro.url.searchParams.get('notice') ?? '';
+const noticeKey = 'end-' + notice;
+const endOutcome = /^[0-9a-f-]{36}$/.test(notice) ? Astro.cookies.get(noticeKey)?.value : undefined;
+if (endOutcome) Astro.cookies.delete(noticeKey, { path: '/teacher-assignments' });
 const token = getSession(Astro.cookies);
 if (!token) return Astro.redirect(`/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`);
 const action = Astro.getActionResult(actions.createTeacherAssignment);
@@ -128,6 +162,7 @@ const optionLabel = (name:string, surname:string) => `${name} ${surname}`;
 <Layout>
  <main aria-labelledby="assignment-title">
   <header><p class="eyebrow">Gestión / Asignaciones</p><h1 id="assignment-title">Crear asignación de paciente</h1><p>Elegí un contexto docente activo y seleccioná un estudiante habilitado y un paciente disponible.</p></header>
+  {endOutcome && endMessages.has(endOutcome) && <p role={endOutcome === 'ended' ? 'status' : 'alert'}>{endMessages.get(endOutcome)}</p>}
   {queryError && <p role="alert">{queryError}</p>}
   {createdId && <p role="status">Asignación creada correctamente (#{createdId}).</p>}
   <section aria-labelledby="context-title"><h2 id="context-title">Contexto académico</h2>
@@ -172,11 +207,38 @@ const optionLabel = (name:string, surname:string) => `${name} ${surname}`;
     {activeAssignments.length === 0 ? <p>No hay asignaciones activas en esta página.</p> :
      <ul>{activeAssignments.map(item => {
       const matches = students.filter(student => student.student_habilitation_id === item.student_habilitation_id);
+      const identifiable = matches.length === 1 && activeAssignments.filter(row => row.id === item.id || row.patient_id === item.patient_id).length === 1;
       return <li>
        <strong>{optionLabel(item.nombres, item.apellidos)}</strong> — Asignación #{item.id}
        <p>Estudiante actual: {matches.length === 1
         ? optionLabel(matches[0].nombres, matches[0].apellidos)
         : 'Nombre no disponible. Buscá al estudiante entre los habilitados.'}</p>
+       {identifiable && <details>
+        <summary>Finalizar asignación #{item.id}</summary>
+        <form method="POST" action={actions.endTeacherAssignment}>
+         <input type="hidden" name="id" value={item.id} />
+         <input type="hidden" name="patient_id" value={item.patient_id} />
+         <input type="hidden" name="student_habilitation_id" value={item.student_habilitation_id} />
+         <input type="hidden" name="student_id" value={matches[0].student_id} />
+         <input type="hidden" name="subject_id" value={item.subject_id} />
+         <input type="hidden" name="academic_group_id" value={item.academic_group_id} />
+         <input type="hidden" name="q" value={studentSearch} />
+         <input type="hidden" name="limit" value={contextPage.limit} />
+         <input type="hidden" name="offset" value={contextPage.offset} />
+         <input type="hidden" name="student_limit" value={studentPage.limit} />
+         <input type="hidden" name="student_offset" value={studentPage.offset} />
+         <input type="hidden" name="patient_limit" value={patientPage.limit} />
+         <input type="hidden" name="patient_offset" value={patientPage.offset} />
+         <input type="hidden" name="active_limit" value={activePage.limit} />
+         <input type="hidden" name="active_offset" value={activePage.offset} />
+         <label>Motivo de finalización <textarea name="end_reason" required></textarea></label>
+         <label><input type="checkbox" name="confirm" value="end" required />
+          Confirmo que quiero finalizar la asignación #{item.id} de {optionLabel(item.nombres,item.apellidos)}
+          a {optionLabel(matches[0].nombres,matches[0].apellidos)}.
+         </label>
+         <button type="submit">Finalizar asignación</button>
+        </form>
+       </details>}
       </li>;
      })}</ul>}
     <nav aria-label="Paginación de asignaciones activas">

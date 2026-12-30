@@ -47,7 +47,7 @@ async function executePage(search = '', options = {}) {
 async function fixture(options = {}) {
  const cookies = { get: () => ({ value: 'session-token' }), set() {}, delete() {} };
  const requests = [];
- const sandbox = vm.createContext({ URL, URLSearchParams, Response, Error, Date, BigInt, fetch: async (url, init) => {
+ const sandbox = vm.createContext({ URL, URLSearchParams, FormData, TextEncoder, Response, Error, Date, BigInt, fetch: async (url, init) => {
   requests.push({ url, ...init });
   const path = new URL(url).pathname;
   let body = options.responses?.[path];
@@ -56,7 +56,7 @@ async function fixture(options = {}) {
    const limit = Number(new URL(url).searchParams.get('limit')); const offset = Number(new URL(url).searchParams.get('offset'));
    body = init.method === 'POST' ? assignment() : path.endsWith('/contexts') ? { items: [{ subject_id: ids.subject, subject_name: 'Anatomía', academic_group_id: ids.group, academic_group_name: 'Grupo A', academic_year: 2026, curriculum_semester: 1 }], limit, offset } : path.endsWith('/students') ? { items: [{ student_habilitation_id: ids.habilitation, student_id: ids.student, nombres: 'Ana', apellidos: 'Pérez' }], limit, offset } : { items: [{ patient_id: ids.patient, nombres: 'Luis', apellidos: 'Díaz' }], limit, offset };
   }
-  return Response.json(body, { status: options.status ?? 200 });
+  return Response.json(body, { status: options.status ?? (init.method === 'POST' ? options.writeStatus : undefined) ?? 200 });
  }});
  const modules = new Map();
  function sourceModule(code, identifier) {
@@ -83,6 +83,73 @@ async function fixture(options = {}) {
  }
  return { cookies, requests, load, sandbox };
 }
+
+const endPath = `/patient-assignments/${assignment().id}/end`;
+const source = { ...assignment(), nombres:'Luis', apellidos:'Díaz', documento:'123' };
+const ended = { ...assignment(), ended_at:iso, ended_by:ids.actor, end_reason:'Alta' };
+async function finish({ fields, rows = [source], reply = ended, writeStatus, duplicate } = {}) {
+ const f = await fixture({ writeStatus, responses:{
+  '/patient-assignments': {items:rows,limit:2,offset:0}, [endPath]:reply,
+ }});
+ const { endTeacherAssignment } = await f.load('src/pods/teacher-assignment/end.ts');
+ const form = new FormData();
+ const input = {
+  id:source.id, subject_id:ids.subject, academic_group_id:ids.group, patient_id:ids.patient,
+  student_habilitation_id:ids.habilitation, student_id:ids.student, confirm:'end', end_reason:' Alta ', q:'',
+  limit:'50', offset:'0', student_limit:'50', student_offset:'0', active_limit:'10', active_offset:'20',
+  patient_limit:'50', patient_offset:'0', ...fields,
+ };
+ for (const [key,value] of Object.entries(input)) form.set(key,value);
+ if (duplicate) form.append(duplicate,input[duplicate]);
+ const result = await endTeacherAssignment.handler(form,{cookies:f.cookies});
+ return { result, writes:f.requests.filter(r=>r.method==='POST') };
+}
+
+test('confirmed end checks the source and sends only the trimmed reason once', async () => {
+ const { result, writes } = await finish();
+ assert.equal(result.outcome,'ended');
+ assert.equal(writes.length,1);
+ assert.equal(writes[0].url,'https://backend.invalid'+endPath);
+ assert.equal(writes[0].redirect,'error');
+ assert.equal(new Headers(writes[0].headers).get('content-type'),'application/json');
+ assert.deepEqual(JSON.parse(new TextDecoder().decode(writes[0].body)),{end_reason:'Alta'});
+ assert.doesNotMatch(JSON.stringify(result),/Alta/);
+});
+
+test('end returns the trimmed student filter with its page, never the reason', async () => {
+ const { result } = await finish({fields:{q:' Ana Pérez ',student_offset:'50'}});
+ assert.equal(result.q,'Ana Pérez');
+ assert.equal(result.student_offset,50);
+ assert.doesNotMatch(JSON.stringify(result),/Alta|end_reason/);
+});
+
+test('invalid, repeated, stale or ambiguous selections cannot end an assignment', async () => {
+ for (const options of [
+  ...[{confirm:''},{end_reason:' '},{id:'1/end'},{id:'9223372036854775808'},{other:'1'},
+   {student_id:ids.actor},{student_habilitation_id:ids.actor},{patient_id:ids.actor},
+   {academic_group_id:ids.actor},{id:'1'}].map(fields=>({fields})),
+  {duplicate:'id'}, {rows:[]}, {rows:[source,source]},
+ ]) {
+  const { result,writes } = await finish(options);
+  assert.equal(writes.length,0);
+  assert.notEqual(result.outcome,'ended');
+ }
+});
+
+test('end distinguishes denied and stale writes from unconfirmed results without retrying', async () => {
+ for (const [writeStatus,outcome] of [[403,'denied'],[401,'expired'],[409,'conflict'],[500,'uncertain'],[201,'uncertain']]) {
+  const { result,writes } = await finish({writeStatus});
+  assert.equal(result.outcome,outcome);
+  assert.equal(writes.length,1);
+ }
+ for (const mismatch of [{id:'1'},{patient_id:ids.actor},{student_habilitation_id:ids.actor},
+  {subject_id:ids.actor},{academic_group_id:ids.actor},{ended_at:null},{ended_by:null},
+  {assigned_by:ids.group},{end_reason:'Otro'}]) {
+  const { result,writes } = await finish({reply:{...ended,...mismatch}});
+  assert.equal(result.outcome,'uncertain');
+  assert.equal(writes.length,1);
+ }
+});
 
 test('named paginated context and dependent selectors use bounded exact query parameters', async () => {
  const f = await fixture(); const api = await f.load('src/pods/teacher-assignment/api.ts');

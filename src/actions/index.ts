@@ -22,6 +22,7 @@ import { createReceptionAccount, grantReceptionCareer, grantReceptionRole, revok
 import { switchActiveRole } from '../pods/active-role/actions';
 import { searchReceptionAvailabilityPatient, enableReceptionAvailability, withdrawReceptionAvailability } from '../pods/reception-availability/actions';
 import { matchReceptionPatient, reuseReceptionPatient, registerReceptionPatient, updateReceptionPatientContact } from '../pods/reception-patient/actions';
+import { endTeacherAssignment } from '../pods/teacher-assignment/end';
 import { createTeacherAssignment } from '../pods/teacher-assignment/actions';
 import { handleRecordTeacherConsent } from '../pods/teacher-clinical/actions/consent';
 import { handleRequestTeacherCorrection, handleValidateTeacherSubmission } from '../pods/teacher-clinical/actions/reviews';
@@ -95,6 +96,7 @@ export const server = {
 	enableReceptionAvailability,
 	withdrawReceptionAvailability,
 	createTeacherAssignment,
+	endTeacherAssignment,
 	activateTeacherHabilitation,
 	revokeTeacherHabilitation,
 	activateStudentHabilitation,

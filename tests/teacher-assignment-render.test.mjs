@@ -29,9 +29,9 @@ async function render(query, options = {}) {
  const page = (items, pagination) => ({ items, ...pagination });
  const contextItem = { subject_id: subject, subject_name: 'Subject', academic_group_id: group, academic_group_name: 'Group', academic_year: 2026, curriculum_semester: 1 };
  const requests = [];
- const Astro = { cookies: {}, url: new URL(`https://fixture.invalid/teacher-assignments?${query}`), response: { headers: new Headers() }, getActionResult: () => undefined, redirect: (url) => ({ redirect: url }) };
+ const Astro = { cookies: options.cookies ?? {},  url: new URL(`https://fixture.invalid/teacher-assignments?${query}`), response: { headers: new Headers() }, getActionResult: action => action === 'end' ? options.endResult : undefined, redirect: (url, status) => ({ redirect: url, status }) };
  const mocks = {
-  actions: { createTeacherAssignment: 'create' }, Layout: {}, Fragment: (props) => props.children, ApiError: class ApiError extends Error { constructor(status) { super('error'); this.status = status; } },
+  actions: { createTeacherAssignment: 'create', endTeacherAssignment: 'end' }, Layout: {}, Fragment: (props) => props.children, ApiError: class ApiError extends Error { constructor(status) { super('error'); this.status = status; } },
   getSession: () => 'token', parseTeacherAssignmentPagination: (params) => ({ limit: Number(params.get('limit') ?? 50), offset: Number(params.get('offset') ?? 0) }), parseTeacherAssignmentFilters: (params) => ({ q: params.get('q')?.trim() ?? '' }),
   listTeacherContexts: async (pagination) => { requests.push('contexts'); return page(options.emptyContexts ? [] : [contextItem], pagination); },
   listTeacherStudents: async (pagination) => { requests.push('students'); return page(options.emptyStudents ? [] : [{ student_habilitation_id: patient, student_id: subject, nombres: 'Ana', apellidos: 'Pérez' }], pagination); },
@@ -50,8 +50,9 @@ async function render(query, options = {}) {
  const exports = {};
  const output = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
  new Function('exports', ...Object.keys(mocks), output)(exports, ...Object.values(mocks));
- const rendered = await html(exports.default({ createAstro: () => Astro }, {}, {}));
- return { html: rendered, requests };
+ const rendered = await exports.default({ createAstro: () => Astro }, {}, {});
+ if (rendered.redirect) return rendered;
+ return { html: await html(rendered), requests };
 }
 
 const contextQuery = `context=${subject}:${group}&current_context=${subject}:${group}`;
@@ -73,7 +74,39 @@ test('active assignments use only the verified context and identify patient, ass
  assert.match(section, /Ana Pérez/);
  assert.match(section, /active_offset=3/);
  assert.match(section, /patient_offset=50/);
- assert.doesNotMatch(section, /<button/);
+ const form = section.match(/<form method="POST" action="end"[\s\S]*?<\/form>/)?.[0] ?? '';
+ assert.match(form, /name="end_reason" required/);
+ assert.match(form, /type="checkbox" name="confirm" value="end" required/);
+ assert.match(form, /María Ríos[\s\S]*Ana Pérez/);
+ assert.match(form, /Finalizar asignación/);
+});
+
+test('end uses 303 after success and uncertainty without exposing the reason or replaying', async () => {
+ for (const outcome of ['ended','uncertain']) {
+  const data = { outcome, context:subject+':'+group, limit:5, offset:0, active_offset:10, active_limit:10,
+   patient_limit:50, patient_offset:0, student_limit:50, student_offset:50, q:'Ana Pérez', end_reason:'Privado' };
+  const values = new Map();
+  const cookies = { set:(k,v) => values.set(k,{value:v}), get:k => values.get(k), delete:k => values.delete(k) };
+  const result = await render('', {endResult:{data}, cookies});
+  assert.equal(result.status,303);
+  assert.doesNotMatch(result.redirect,/Privado|end_reason/);
+  const url = new URL(result.redirect,'https://fixture.invalid');
+  assert.equal(url.searchParams.get('context'),data.context);
+  assert.equal(url.searchParams.get('active_offset'),'10');
+  assert.equal(url.searchParams.get('q'),'Ana Pérez');
+  assert.equal(url.searchParams.get('student_offset'),'50');
+  const refreshed = await render(url.search.slice(1), {cookies});
+  assert.equal(values.size,0);
+  assert.match(refreshed.html,outcome==='ended' ? /finalizada correctamente/ : /No se pudo confirmar/);
+ }
+});
+
+test('expired end never forwards the student filter or reason to login', async () => {
+ const data = { outcome:'expired', context:subject+':'+group, q:'Ana', end_reason:'Privado' };
+ const result = await render('', {endResult:{data}});
+ assert.equal(result.status,303);
+ assert.match(result.redirect,/^\/auth\/login\?returnTo=/);
+ assert.doesNotMatch(decodeURIComponent(result.redirect),/Ana|Privado|end_reason|[?&]q=/);
 });
 
 test('unverified context skips assignments and a context change resets their page', async () => {
@@ -88,7 +121,7 @@ test('student profile IDs do not substitute for habilitations; empty pages allow
  const result = await render(contextQuery, { active: [{ ...active, student_habilitation_id: subject }] });
  const section = result.html.split('Asignaciones activas')[1];
  assert.match(section, /Nombre no disponible/);
- assert.doesNotMatch(section, /Ana Pérez/);
+ assert.doesNotMatch(section, /Ana Pérez|action="end"/);
  const empty = await render(contextQuery + '&active_offset=50');
  assert.match(empty.html, /No hay asignaciones activas[\s\S]*active_offset=0[^>]*>Anterior</);
 });
