@@ -8,9 +8,10 @@ import { getSession } from '../shared/session';
 import { listAvailablePatients, listTeacherContexts, listTeacherStudents, parseTeacherAssignmentFilters, parseTeacherAssignmentPagination } from '../pods/teacher-assignment/api';
 
 Astro.response.headers.set('Cache-Control', 'no-store');
-const endResult = Astro.getActionResult(actions.endTeacherAssignment);
-if (endResult) {
- const data = endResult.data;
+const reassignResult = Astro.getActionResult(actions.reassignTeacherAssignment);
+const mutation = reassignResult ?? Astro.getActionResult(actions.endTeacherAssignment);
+if (mutation) {
+ const data = mutation.data;
  const params = new URLSearchParams();
  if (data && 'context' in data && data.context) {
   params.set('context', data.context);
@@ -24,7 +25,7 @@ if (endResult) {
  if (data && 'q' in data && data.q) params.set('q', data.q);
  // Keep the outcome out of user-editable links and separate concurrent submissions.
  const notice = crypto.randomUUID();
- Astro.cookies.set('end-' + notice, data?.outcome ?? 'uncertain', {
+ Astro.cookies.set((reassignResult ? 'reassign-' : 'end-') + notice, data?.outcome ?? 'uncertain', {
   httpOnly: true, sameSite: 'lax', path: '/teacher-assignments', maxAge: 60,
  });
  params.set('notice', notice);
@@ -42,6 +43,17 @@ const notice = Astro.url.searchParams.get('notice') ?? '';
 const noticeKey = 'end-' + notice;
 const endOutcome = /^[0-9a-f-]{36}$/.test(notice) ? Astro.cookies.get(noticeKey)?.value : undefined;
 if (endOutcome) Astro.cookies.delete(noticeKey, { path: '/teacher-assignments' });
+const reassignMessages = new Map([
+ ['reassigned', 'Paciente reasignado correctamente. Los borradores no se transfieren.'],
+ ['invalid', 'Revisá la selección y confirmá un estudiante diferente.'],
+ ['denied', 'No tenés permiso para reasignar entre estos contextos.'],
+ ['conflict', 'La asignación cambió o el destino ya no está disponible. Revisá la lista actualizada.'],
+ ['unavailable', 'No se pudo verificar la selección. No se envió la reasignación.'],
+ ['uncertain', 'No se pudo confirmar la reasignación. Verificá ambos grupos antes de volver a intentarlo.'],
+]);
+const reassignKey = 'reassign-' + notice;
+const reassignOutcome = /^[0-9a-f-]{36}$/.test(notice) ? Astro.cookies.get(reassignKey)?.value : undefined;
+if (reassignOutcome) Astro.cookies.delete(reassignKey, { path: '/teacher-assignments' });
 const token = getSession(Astro.cookies);
 if (!token) return Astro.redirect(`/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`);
 const action = Astro.getActionResult(actions.createTeacherAssignment);
@@ -125,7 +137,7 @@ if (contextValid) {
   studentsState = error instanceof ApiError && error.status === 403 ? 'denied' : 'failed';
  }
  if (studentsState === 'success' && selectedStudent && !students.some((item) => item.student_habilitation_id === selectedStudent)) selectedStudent = '';
- if (studentsState !== 'unauthorized') {
+ if (studentsState !== 'unauthorized' && !assignmentSearch.has('reassign')) {
   try { patients = (await listAvailablePatients({ subject_id:subjectId, academic_group_id:groupId, ...patientPage }, Astro.cookies)).items; patientsState = 'success'; }
   catch (error) {
    if (error instanceof ApiError && error.status === 401) return Astro.redirect(`/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`);
@@ -157,10 +169,91 @@ const nav = (name: '' | 'student_' | 'patient_' | 'active_', offset:number, limi
 };
 const showPrevious = (page:{offset:number}) => page.offset > 0;
 const showNext = (page:{offset:number;limit:number}, itemsLength:number) => itemsLength === page.limit && page.offset + page.limit <= 10000;
+const back = nav('active_',activePage.offset,activePage.limit,selectedContext);
+const moving = assignmentSearch.has('reassign');
+const source = activeAssignments.find(row => row.id === assignmentSearch.get('reassign'));
+const holders = students.filter(row => row.student_habilitation_id === source?.student_habilitation_id);
+const origin = contexts.filter(row => row.subject_id === source?.subject_id && row.academic_group_id === source?.academic_group_id);
+const groups = { limit:50, offset:0 };
+const targets = { limit:50, offset:0 };
+let groupRows: typeof contexts = [];
+let targetRows: typeof students = [];
+let selectedGroup: typeof contexts[number] | undefined;
+let moveError = '';
+if (moving) {
+ try {
+  if (!source || holders.length !== 1 || origin.length !== 1 ||
+      activeAssignments.filter(row => row.id === source.id || row.patient_id === source.patient_id).length !== 1 ||
+      ['reassign','destination'].some(key => assignmentSearch.getAll(key).length > 1)) throw new Error();
+  groups.offset = pageFor('groups_').offset;
+  targets.offset = pageFor('targets_').offset;
+  groupRows = (await listTeacherContexts(groups, Astro.cookies)).items;
+  if (assignmentSearch.has('destination')) {
+   const matches = groupRows.filter(row => row.subject_id === source.subject_id && row.academic_group_id === assignmentSearch.get('destination'));
+   if (matches.length !== 1) throw new Error();
+   selectedGroup = matches[0];
+   targetRows = (await listTeacherStudents({ ...targets, subject_id: source.subject_id, academic_group_id: selectedGroup.academic_group_id }, Astro.cookies)).items;
+  }
+ } catch (error) {
+  if (error instanceof ApiError && error.status === 401) return Astro.redirect('/auth/login?returnTo=%2Fteacher-assignments');
+  moveError = 'No se pudo verificar la selección. Volvé a las asignaciones activas.';
+ }
+}
+const destination = selectedGroup;
+const eligible = targetRows.filter(row => row.student_id.toLowerCase() !== holders[0]?.student_id.toLowerCase() &&
+ row.student_habilitation_id.toLowerCase() !== source?.student_habilitation_id.toLowerCase() &&
+ targetRows.filter(other => other.student_habilitation_id === row.student_habilitation_id).length === 1);
+const moveLink = (offset:number, group?:string, studentOffset = 0) =>
+ `${back}&reassign=${source?.id}&groups_offset=${offset}` + (group ? `&destination=${group}&targets_offset=${studentOffset}` : '');
 const optionLabel = (name:string, surname:string) => `${name} ${surname}`;
 ---
 <Layout>
  <main aria-labelledby="assignment-title">
+  {moving ? <>
+   <h1 id="assignment-title">Reasignar paciente</h1>
+   <a href={back}>Volver a las asignaciones activas</a>
+   {moveError ? <p role="alert">{moveError}</p> : source && <section>
+    <h2>{optionLabel(source.nombres,source.apellidos)} — Asignación #{source.id}</h2>
+    <p>Origen: {optionLabel(holders[0].nombres,holders[0].apellidos)} — {origin[0].subject_name}, {origin[0].academic_group_name}</p>
+    <h3>Elegí el grupo de destino</h3>
+    <ul>{groupRows.filter(row => row.subject_id === source.subject_id).map(row => <li>
+     <a href={moveLink(groups.offset,row.academic_group_id)}>{row.academic_group_name} ({row.academic_year}, semestre {row.curriculum_semester})</a>
+    </li>)}</ul>
+    {!groupRows.some(row => row.subject_id === source.subject_id) && <p>No hay grupos de esta asignatura en esta página.</p>}
+    <nav aria-label="Grupos de destino">
+     {showPrevious(groups) && <a href={moveLink(Math.max(0,groups.offset-groups.limit))}>Anterior</a>}
+     {showNext(groups,groupRows.length) && <a href={moveLink(groups.offset+groups.limit)}>Siguiente</a>}
+    </nav>
+    {destination && <>
+     <h3>Estudiantes de {destination.academic_group_name}</h3>
+     <p>La reasignación finaliza la asignación actual. Los borradores no se transfieren.</p>
+     {!eligible.length && <p>No hay otros estudiantes habilitados en esta página.</p>}
+     {eligible.map(target => <details>
+      <summary>{optionLabel(target.nombres,target.apellidos)} (ID de estudiante: {target.student_id})</summary>
+      <form method="POST" action={actions.reassignTeacherAssignment}>
+       {Object.entries({
+        id:source.id, patient_id:source.patient_id, subject_id:source.subject_id, academic_group_id:source.academic_group_id,
+        student_habilitation_id:source.student_habilitation_id, student_id:holders[0].student_id,
+        destination:destination.academic_group_id, target_habilitation:target.student_habilitation_id, target_student:target.student_id,
+        groups_offset:groups.offset, targets_offset:targets.offset, q:studentSearch,
+        limit:contextPage.limit, offset:contextPage.offset, student_limit:studentPage.limit, student_offset:studentPage.offset,
+        active_limit:activePage.limit, active_offset:activePage.offset, patient_limit:patientPage.limit, patient_offset:patientPage.offset,
+       }).map(([key,value]) => <input type="hidden" name={key} value={value} />)}
+       <label><input type="checkbox" name="confirm" value="reassign" required />
+        Confirmo reasignar a {optionLabel(source.nombres,source.apellidos)} de {optionLabel(holders[0].nombres,holders[0].apellidos)} (ID de estudiante: {holders[0].student_id})
+        ({origin[0].academic_group_name}) a {optionLabel(target.nombres,target.apellidos)} (ID de estudiante: {target.student_id}) ({destination.academic_group_name}).
+       </label>
+       <button type="submit">Confirmar reasignación</button>
+      </form>
+     </details>)}
+     <nav aria-label="Estudiantes de destino">
+      {showPrevious(targets) && <a href={moveLink(groups.offset,destination.academic_group_id,Math.max(0,targets.offset-targets.limit))}>Anterior</a>}
+      {showNext(targets,targetRows.length) && <a href={moveLink(groups.offset,destination.academic_group_id,targets.offset+targets.limit)}>Siguiente</a>}
+     </nav>
+    </>}
+   </section>}
+  </> : <>
+  {reassignOutcome && reassignMessages.has(reassignOutcome) && <p role={reassignOutcome === 'reassigned' ? 'status' : 'alert'}>{reassignMessages.get(reassignOutcome)}</p>}
   <header><p class="eyebrow">Gestión / Asignaciones</p><h1 id="assignment-title">Crear asignación de paciente</h1><p>Elegí un contexto docente activo y seleccioná un estudiante habilitado y un paciente disponible.</p></header>
   {endOutcome && endMessages.has(endOutcome) && <p role={endOutcome === 'ended' ? 'status' : 'alert'}>{endMessages.get(endOutcome)}</p>}
   {queryError && <p role="alert">{queryError}</p>}
@@ -213,6 +306,7 @@ const optionLabel = (name:string, surname:string) => `${name} ${surname}`;
        <p>Estudiante actual: {matches.length === 1
         ? optionLabel(matches[0].nombres, matches[0].apellidos)
         : 'Nombre no disponible. Buscá al estudiante entre los habilitados.'}</p>
+       {identifiable && <a href={`${back}&reassign=${item.id}`}>Reasignar paciente</a>}
        {identifiable && <details>
         <summary>Finalizar asignación #{item.id}</summary>
         <form method="POST" action={actions.endTeacherAssignment}>
@@ -247,6 +341,7 @@ const optionLabel = (name:string, surname:string) => `${name} ${surname}`;
     </nav>
    </>}
   </section>}
+  </>}
  </main>
 </Layout>
 <style>
