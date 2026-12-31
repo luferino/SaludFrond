@@ -1,6 +1,8 @@
 ---
 import { actions, isInputError } from 'astro:actions';
 
+import type { CareerOption } from '../../subject/api';
+
 interface CreatedGroup {
 	id: string;
 	academic_year: number;
@@ -11,13 +13,17 @@ interface CreatedGroup {
 }
 
 interface Props {
+	careers: CareerOption[] | null;
+	careerId: string;
 	result?: {
 		data?: { success?: boolean; group?: CreatedGroup; error?: string };
 		error?: { message?: string; fields?: Record<string, string[]> };
 	};
 }
 
-const { result } = Astro.props;
+const { result, careers, careerId = '' } = Astro.props;
+const canCreate = Boolean(careers?.length);
+const selectedCareerId = careers?.find(({ id }) => id.toLowerCase() === careerId.toLowerCase())?.id ?? '';
 const success = result?.data?.success ? result.data.group : undefined;
 const frameworkError = result?.error?.message;
 const fieldErrors = result?.error && isInputError(result.error) ? result.error.fields : {};
@@ -78,7 +84,24 @@ const feedback = frameworkError ?? result?.data?.error;
 			<p class="hint" id="group-name-hint">Ingresá el nombre del grupo; se conserva el uso de mayúsculas.</p>
 			{fieldErrors.name && <p class="error" role="alert">{fieldErrors.name.join(', ')}</p>}
 		</div>
-		<button type="submit">Crear grupo</button>
+		<div class="field">
+			<label for="group-career">Carrera</label>
+			<select id="group-career" name="career_id" required disabled={!canCreate}>
+				<option value="">Seleccioná una carrera</option>
+				{careers?.map((career) => (
+					<option value={career.id} selected={career.id === selectedCareerId}>
+						{career.name} ({career.code})
+					</option>
+				))}
+			</select>
+			{!canCreate && (
+				<p class="error" role="status">
+					{careers ? 'No hay carreras disponibles para crear grupos.' : 'No se pudieron cargar las carreras. Volvé a intentarlo más tarde.'}
+				</p>
+			)}
+			{fieldErrors.career_id && <p class="error" role="alert">{fieldErrors.career_id.join(', ')}</p>}
+		</div>
+		<button type="submit" disabled={!canCreate}>Crear grupo</button>
 	</form>
 </section>
 
@@ -97,7 +120,7 @@ const feedback = frameworkError ?? result?.data?.error;
 	form { display: grid; gap: 1.25rem; }
 	.field { display: grid; gap: 0.4rem; min-width: 0; }
 	label { font-size: 0.875rem; font-weight: 600; }
-	input {
+	input, select {
 		width: 100%;
 		min-width: 0;
 		min-height: 46px;
@@ -108,7 +131,7 @@ const feedback = frameworkError ?? result?.data?.error;
 		color: var(--ink);
 		font: inherit;
 	}
-	input:focus-visible, button:focus-visible { outline: 3px solid var(--rust); outline-offset: 3px; }
+	input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px solid var(--rust); outline-offset: 3px; }
 	.hint { margin: 0; color: var(--muted); font-size: 0.75rem; }
 	button {
 		min-height: 46px;
@@ -122,7 +145,8 @@ const feedback = frameworkError ?? result?.data?.error;
 		font-weight: 600;
 		cursor: pointer;
 	}
-	button:hover { background: var(--rust-deep); }
+	button:disabled { opacity: 0.65; cursor: not-allowed; }
+	button:enabled:hover { background: var(--rust-deep); }
 	.success, .error { margin: 0 0 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
 	.success { background: var(--sage-soft); border-color: var(--sage); }
 	.error { color: var(--rust-deep); background: var(--rust-soft); border-color: var(--rust-line); }

@@ -64,7 +64,7 @@ export async function listGroups(
 
 /** Creates one group; authorization and creator attribution remain backend-owned. */
 export async function createGroup(
-	input: { academic_year: number; curriculum_semester: number; name: string },
+	input: { career_id: string; academic_year: number; curriculum_semester: number; name: string },
 	cookies: AstroCookies,
 ): Promise<CreatedGroup> {
 	return apiFetch<CreatedGroup>('/groups', {
