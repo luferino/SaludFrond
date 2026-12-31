@@ -26,10 +26,20 @@ async function executePage(search = '', options = {}) {
   Layout: {}, listStudents: async (page) => { requests.push(['students', page]); return options.studentState === 'denied' ? { state: 'denied' } : ok([ { id: uuid, nombres: 'Ana', apellidos: 'Pérez', codalumno: 'A1' } ]); },
   listSubjects: async (page) => { requests.push(['subjects', page]); return ok([{ id: subject, name: 'Kinesiología' }]); },
   listGroups: async (page) => { requests.push(['groups', page]); return ok([{ id: context, academic_year: 2026, curriculum_semester: 1, name: 'A' }]); },
-  listSubjectGroups: async (page) => { requests.push(['contexts', page]); return options.contextState ? { state: options.contextState } : ok(options.emptyContext ? [] : [{ subject_id: subject, academic_group_id: context, created_by: uuid, created_at: '2026-01-01T00:00:00.000Z' }]); },
+  listTeacherContexts: async (page, cookies) => {
+   requests.push(['teacher', page, cookies === Astro.cookies]);
+   if (options.teacherError) throw options.teacherError;
+   if (!options.teacherItems) throw { status: 403 };
+   return { ...page, items: options.teacherItems };
+  },
+  listSubjectGroups: async (page, filter, cookies) => {
+   requests.push(['contexts', page, cookies === Astro.cookies, filter]);
+   if (options.contextPages) return options.contextPages[page.offset];
+   if (options.generalUnauthorized) throw { status: 401 };
+   return options.contextState ? { state: options.contextState } : ok(options.emptyContext ? [] : [{ subject_id: subject, academic_group_id: context, created_by: uuid, created_at: '2026-01-01T00:00:00.000Z' }]); },
   listStudentHabilitations: async (page, filters) => { requests.push(['periods', page, filters]); if (options.unauthorized) throw { status: 401 }; return ok([period]); },
   parseStudentFilters: (params) => ({ studentId: params.get('student_id') || null, subjectId: params.get('subject_id') || null, academicGroupId: params.get('academic_group_id') || null, status: params.get('status') || null }),
-  parseSelectorPagination: (params, kind) => { const values = params.getAll(`${kind}_offset`); if (values.length > 1) throw Error('duplicate'); return { limit: 50, offset: values.length ? Number(values[0]) : 0 }; },
+  parseSelectorPagination: (params, kind) => { const values = params.getAll(`${kind}_offset`); if (values.length > 1) throw Error('duplicate'); return { limit: Number(params.get(`${kind}_limit`) || 50), offset: values.length ? Number(values[0]) : 0 }; },
   UUID_PATTERN: /^[0-9a-f-]{36}$/i,
   academicPaginationNavigation: ({ offset, limit, itemsLength }) => ({ previousOffset: offset ? offset - limit : null, nextOffset: itemsLength === limit ? offset + limit : null }),
   parseAcademicPagination: (params) => ({ limit: Number(params.get('limit') || 50), offset: Number(params.get('offset') || 0) }),
@@ -42,7 +52,7 @@ async function executePage(search = '', options = {}) {
   redirect: (to) => ({ redirect: to }), };
  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
  const transpiled = ts.transpileModule(page, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export \{\};?$/m, '');
- const fn = new AsyncFunction('Astro', ...Object.keys(mock), `${transpiled}; return { periods, selectedStudent, selectedPair, queryError, catalogError, periodState, studentState, contextState, contextLength: contexts.length, canActivate: typeof canActivate === 'undefined' ? null : canActivate, paramsFor, activationFeedback };`);
+ const fn = new AsyncFunction('Astro', ...Object.keys(mock), `${transpiled}; return { periods, selectedStudent, selectedPair, queryError, catalogError, periodState, studentState, contextState, contextLength: contexts.length, contextOptions: () => contexts.map(item => [pairValue(item), contextLabel(item)]), canActivate: typeof canActivate === 'undefined' ? null : canActivate, paramsFor, activationFeedback };`);
  return { value: await fn(Astro, ...Object.values(mock)), requests };
 }
 
@@ -241,6 +251,76 @@ test('selector navigation cannot overwrite duplicate original offsets before val
  const valid = await executePage('student_offset=0&selector_page=student%3D100');
  assert.equal(valid.value.catalogError, '');
  assert.equal(valid.requests.find(([kind]) => kind === 'students')[1].offset, 100);
+});
+
+test('general catalog rechecks the source page across selector and history navigation, including empty pages', async () => {
+ const page = await source('src/pages/student-habilitations.astro');
+ const form = page.match(/<form method="POST" action=\{actions\.activateStudentHabilitation\}>([\s\S]*?)<\/form>/)[1];
+ const pair = `${subject}|${context}`;
+ const result = (offset, id) => ({ state: 'success', page: { limit: 1, offset, items: id ? [{ subject_id: subject, academic_group_id: id }] : [] } });
+ const contextPages = { 0: result(0, context), 1: result(1, uuid), 2: result(2) };
+ const navigate = (offset, fields = {}) => executePage(new URLSearchParams(serializePageForm(form, {
+  context_limit: '1', context_offset: String(offset), context_pair: pair, student_id: uuid, ...fields,
+ }, { name: 'selector_page', value: `context=${offset + 1}` })).toString(), { contextPages });
+ const first = await navigate(0);
+ assert.equal(first.value.selectedPair, pair);
+ assert.deepEqual(first.requests.filter(([kind]) => kind === 'contexts').at(-1).slice(1), [{ limit: 1, offset: 0 }, true, { subjectId: null }]);
+ assert.match(form, /<option value=\{pairValue\(retainedContext\)\} selected>/);
+ const carried = { context_source_offset: '0', context_source_pair: pair };
+ const next = await navigate(1, carried);
+ assert.equal(next.value.contextLength, 0);
+ assert.equal(next.value.canActivate, true);
+ assert.equal(next.value.selectedPair, pair);
+ const history = new URL(next.value.paramsFor({ offset: '50' }), 'https://front.invalid').searchParams;
+ assert.equal((await executePage(history.toString(), { contextPages })).value.selectedPair, pair);
+ const changed = await navigate(1, { ...carried, context_pair: `${subject}|${uuid}` });
+ assert.equal(changed.value.selectedPair, `${subject}|${uuid}`);
+ for (const fields of [{ context_pair: `${subject}|${filterStudent}` }, { ...carried, context_source_offset: '10001' }, { ...carried, context_source_offset: '1' }]) {
+  assert.equal((await navigate(1, fields)).value.canActivate, false);
+ }
+ contextPages[0] = { state: 'denied' };
+ const stale = await navigate(1, carried);
+ assert.equal(stale.value.selectedPair, '');
+ assert.equal(stale.value.periodState, 'success');
+ assert.equal(stale.requests.some(([kind]) => kind === 'teacher'), false);
+});
+
+test('denied linked catalog uses only teacher pairs and labels with the same session and selector page', async () => {
+ const teacherItems = [{ subject_id: subject, academic_group_id: context, subject_name: 'Anatomía', academic_group_name: 'B', academic_year: 2025, curriculum_semester: 2 }];
+ const options = { contextState: 'denied', teacherItems };
+ const { value, requests } = await executePage(`context_limit=10&selector_page=context%3D20&context_pair=${subject}|${uuid}`, options);
+ assert.equal(requests.filter(([kind]) => kind === 'contexts').length, 1, 'teacher scope never reopens a prior general page');
+ assert.deepEqual(requests.filter(([kind]) => kind === 'teacher'), [['teacher', { limit: 10, offset: 20 }, true]]);
+ assert.deepEqual(value.contextOptions(), [[`${subject}|${context}`, 'Anatomía · 2025 · 2 · B']]);
+ assert.equal(value.selectedPair, '');
+ assert.equal(value.canActivate, true);
+ const valid = await executePage(`draft_context=${subject}|${context}`, options);
+ assert.equal(valid.value.selectedPair, `${subject}|${context}`);
+});
+
+test('general success, empty, failed and unauthorized reads never request teacher contexts', async () => {
+ for (const options of [{}, { emptyContext: true }, { contextState: 'failed' }, { generalUnauthorized: true }]) {
+  const { value, requests } = await executePage(`draft_context=${subject}|${uuid}`, options);
+  assert.equal(requests.some(([kind]) => kind === 'teacher'), false);
+  if (options.generalUnauthorized) assert.equal(value.redirect, '/auth/login?returnTo=%2Fstudent-habilitations');
+  else {
+   assert.equal(value.selectedPair, '');
+   if (options.emptyContext || options.contextState) assert.equal(value.canActivate, false);
+   else assert.deepEqual(value.contextOptions(), [[`${subject}|${context}`, 'Kinesiología · 2026 · 1 · A']]);
+  }
+ }
+});
+
+test('teacher errors and empty pages cannot authorize a draft or suppress period history', async () => {
+ for (const [teacherError, state] of [[{ status: 403 }, 'denied'], [{ status: 500 }, 'failed'], [new Error('invalid page'), 'failed'], [null, 'success']]) {
+  const { value } = await executePage('', { contextState: 'denied', teacherError, teacherItems: [], actionResult: { data: { draftContext: `${subject}|${context}` } } });
+  assert.equal(value.contextState, state);
+  assert.equal(value.periodState, 'success');
+  assert.equal(value.selectedPair, '');
+  assert.equal(value.canActivate, false);
+ }
+ const expired = await executePage('', { contextState: 'denied', teacherError: { status: 401 } });
+ assert.equal(expired.value.redirect, '/auth/login?returnTo=%2Fstudent-habilitations');
 });
 
 test('page keeps denied, failed, and empty contexts distinct and sends 401 reads to login', async () => {
