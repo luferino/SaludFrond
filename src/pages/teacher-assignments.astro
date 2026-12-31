@@ -327,8 +327,7 @@ const optionLabel = (name:string, surname:string) => `${name} ${surname}`;
          <input type="hidden" name="active_offset" value={activePage.offset} />
          <label>Motivo de finalización <textarea name="end_reason" required></textarea></label>
          <label><input type="checkbox" name="confirm" value="end" required />
-          Confirmo que quiero finalizar la asignación #{item.id} de {optionLabel(item.nombres,item.apellidos)}
-          a {optionLabel(matches[0].nombres,matches[0].apellidos)}.
+          Confirmo que quiero finalizar la asignación #{item.id} de {optionLabel(item.nombres,item.apellidos)} a {optionLabel(matches[0].nombres,matches[0].apellidos)}.
          </label>
          <button type="submit">Finalizar asignación</button>
         </form>
