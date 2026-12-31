@@ -26,12 +26,12 @@ async function executePage(search = '', options = {}) {
   Layout: {}, listStudents: async (page) => { requests.push(['students', page]); return options.studentState === 'denied' ? { state: 'denied' } : ok([ { id: uuid, nombres: 'Ana', apellidos: 'Pérez', codalumno: 'A1' } ]); },
   listSubjects: async (page) => { requests.push(['subjects', page]); return ok([{ id: subject, name: 'Kinesiología' }]); },
   listGroups: async (page) => { requests.push(['groups', page]); return ok([{ id: context, academic_year: 2026, curriculum_semester: 1, name: 'A' }]); },
-  listTeacherContexts: async (page, cookies) => {
+  listHabilitationContexts: options.contextApi?.api.listHabilitationContexts ?? (async (page, cookies) => {
    requests.push(['teacher', page, cookies === Astro.cookies]);
    if (options.teacherError) throw options.teacherError;
    if (!options.teacherItems) throw { status: 403 };
    return { ...page, items: options.teacherItems };
-  },
+  }),
   listSubjectGroups: async (page, filter, cookies) => {
    requests.push(['contexts', page, cookies === Astro.cookies, filter]);
    if (options.contextPages) return options.contextPages[page.offset];
@@ -46,7 +46,7 @@ async function executePage(search = '', options = {}) {
   getSession: () => 'token',
  };
  const actionResult = options.actionResult;
- const Astro = { cookies: {}, url: new URL(`https://front.invalid/student-habilitations${search ? `?${search}` : ''}`),
+ const Astro = { cookies: options.contextApi?.cookies ?? {}, url: new URL(`https://front.invalid/student-habilitations${search ? `?${search}` : ''}`),
   getActionResult: (action) => action === 'activate' ? actionResult : undefined,
   request: { clone: () => ({ formData: async () => new FormData() }) },
   redirect: (to) => ({ redirect: to }), };
@@ -283,6 +283,24 @@ test('general catalog rechecks the source page across selector and history navig
  assert.equal(stale.value.selectedPair, '');
  assert.equal(stale.value.periodState, 'success');
  assert.equal(stale.requests.some(([kind]) => kind === 'teacher'), false);
+});
+
+test('el selector docente permite la primera habilitación de un grupo vacío sin cambiar las opciones de asignación', async () => {
+ const emptyGroup = { subject_id: subject, academic_group_id: context, subject_name: 'Anatomía', academic_group_name: 'B', academic_year: 2025, curriculum_semester: 2 };
+ const page = { limit: 10, offset: 20 };
+ const url = 'https://backend.invalid/student-habilitations/contexts?limit=10&offset=20';
+ const contextApi = await load('src/pods/teacher-assignment/api.ts', {
+  respond: (request) => ({ status: 200, body: { ...page, items: request === url ? [emptyGroup] : [] } }),
+ });
+ const { value } = await executePage('context_limit=10&context_offset=20', { contextState: 'denied', contextApi });
+ assert.deepEqual(contextApi.requests.map(r => r.url), [url]);
+ assert.equal(contextApi.requests[0].method, 'GET');
+ assert.equal(contextApi.requests[0].headers.Authorization, 'Bearer session-token');
+ assert.deepEqual(Array.from(value.contextOptions()), [[`${subject}|${context}`, 'Anatomía · 2025 · 2 · B']]);
+ assert.equal(value.canActivate, true);
+ const assignments = await contextApi.api.listTeacherContexts(page, contextApi.cookies);
+ assert.equal(contextApi.requests[1].url, 'https://backend.invalid/patient-assignment-options/contexts?limit=10&offset=20');
+ assert.equal(assignments.items.length, 0);
 });
 
 test('denied linked catalog uses only teacher pairs and labels with the same session and selector page', async () => {

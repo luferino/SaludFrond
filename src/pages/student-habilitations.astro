@@ -9,7 +9,7 @@ import {
 import type { StudentProfile, StudentPeriod } from '../pods/student-habilitation/api';
 import { listSubjectGroups } from '../pods/subject-group/api';
 import type { SubjectGroupAssociation } from '../pods/subject-group/api';
-import { listTeacherContexts, type AssignmentContext } from '../pods/teacher-assignment/api';
+import { listHabilitationContexts, type AssignmentContext } from '../pods/teacher-assignment/api';
 import { listSubjects } from '../pods/subject/api';
 import type { SubjectSummary } from '../pods/subject/api';
 import { listGroups } from '../pods/group/api';
@@ -118,7 +118,7 @@ try {
    }
   } else if (results[3].state === 'denied') {
    try {
-    const page = await listTeacherContexts(catalogPagination.context, Astro.cookies);
+    const page = await listHabilitationContexts(catalogPagination.context, Astro.cookies);
     contexts = page.items;
     contextState = 'success';
    } catch (error) {
