@@ -45,7 +45,7 @@ All commands are run from the root of the project, from a terminal:
 
 - [Patient registry and Reception](docs/patient-listing-search.md): administrator registry and live-career-scoped Reception search, with bounded pagination.
 - [Students and teachers](docs/person-listing-search.md): paginated name/code searches alongside existing registration forms.
-- [Subjects and groups](docs/catalog-listing-search.md): name-only search retaining career and pagination context.
+- [Subjects and groups](docs/catalog-listing-search.md): name-only search retaining career and pagination context. Creating a group requires a career from the catalog. A matching career filter preselects it; an empty or unavailable catalog disables creation without blocking the list.
 - [Assignments](docs/assignment-listing-search.md): scoped UUID filters, eligible-student name search, and validated list-state navigation; final independent verification is tracked in the feature task document.
 - [Patient-context clinical filters](docs/contextual-clinical-filters.md): GET-only status/date filters for kinesiology lists, date filters for Oral Surgery lists, and an evaluation-id filter for evolutions.
 

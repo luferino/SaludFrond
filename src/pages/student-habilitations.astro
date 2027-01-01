@@ -9,6 +9,7 @@ import {
 import type { StudentProfile, StudentPeriod } from '../pods/student-habilitation/api';
 import { listSubjectGroups } from '../pods/subject-group/api';
 import type { SubjectGroupAssociation } from '../pods/subject-group/api';
+import { listHabilitationContexts, type AssignmentContext } from '../pods/teacher-assignment/api';
 import { listSubjects } from '../pods/subject/api';
 import type { SubjectSummary } from '../pods/subject/api';
 import { listGroups } from '../pods/group/api';
@@ -36,8 +37,10 @@ try {
 } catch (error) { queryError = error instanceof Error ? error.message : 'Revisá los parámetros de consulta.'; }
 const catalogPagination = { student: { limit: 50, offset: 0 }, context: { limit: 50, offset: 0 }, subject: { limit: 50, offset: 0 }, group: { limit: 50, offset: 0 } };
 let catalogError = '';
+let previousContextOffset = 0;
 try {
- for (const prefix of ['student', 'context', 'subject', 'group'] as const) parseSelectorPagination(search, prefix);
+ previousContextOffset = parseSelectorPagination(search, 'context').offset;
+ for (const prefix of ['student', 'subject', 'group'] as const) parseSelectorPagination(search, prefix);
  const selectorSearch = new URLSearchParams(search);
  const pageActions = selectorSearch.getAll('selector_page');
  if (pageActions.length > 1) throw new Error('La navegación del catálogo está repetida.');
@@ -80,7 +83,16 @@ if (activationData) {
 function onePairFromAction(value: unknown) {
  return typeof value === 'string' && new RegExp(`^${UUID_PATTERN.source.slice(1, -1)}\\|${UUID_PATTERN.source.slice(1, -1)}$`, 'i').test(value) ? value : '';
 }
-let students: StudentProfile[] = [], subjects: SubjectSummary[] = [], groups: GroupSummary[] = [], contexts: SubjectGroupAssociation[] = [], periods: StudentPeriod[] = [];
+type ActivationContext = SubjectGroupAssociation | AssignmentContext;
+const pairValue = (link: ActivationContext) => `${link.subject_id}|${link.academic_group_id}`;
+let students: StudentProfile[] = [], subjects: SubjectSummary[] = [], groups: GroupSummary[] = [], contexts: ActivationContext[] = [], periods: StudentPeriod[] = [];
+const matchesPair = (item: ActivationContext) => pairValue(item).toLowerCase() === selectedPair.toLowerCase();
+// Source controls locate a page to recheck, never an authorized option.
+const sourceOffsets = search.getAll('context_source_offset');
+const sourceOffset = sourceOffsets.length === 1 && /^\d+$/.test(sourceOffsets[0]) && Number(sourceOffsets[0]) <= 10_000
+ && onePair('context_source_pair').toLowerCase() === selectedPair.toLowerCase()
+ ? Number(sourceOffsets[0]) : previousContextOffset;
+let retainedContext: SubjectGroupAssociation | undefined;
 let studentState: 'success' | 'denied' | 'failed' = 'failed';
 let subjectState: 'success' | 'denied' | 'failed' = 'failed';
 let groupState: 'success' | 'denied' | 'failed' = 'failed';
@@ -98,7 +110,23 @@ try {
   if (results[0].state === 'success') students = results[0].page.items;
   if (results[1].state === 'success') subjects = results[1].page.items;
   if (results[2].state === 'success') groups = results[2].page.items;
-  if (results[3].state === 'success') contexts = results[3].page.items;
+  if (results[3].state === 'success') {
+   contexts = results[3].page.items;
+   if (selectedPair && !contexts.some(matchesPair) && sourceOffset !== catalogPagination.context.offset) {
+    const source = await listSubjectGroups({ ...catalogPagination.context, offset: sourceOffset }, { subjectId: null }, Astro.cookies);
+    if (source.state === 'success') retainedContext = source.page.items.find(matchesPair);
+   }
+  } else if (results[3].state === 'denied') {
+   try {
+    const page = await listHabilitationContexts(catalogPagination.context, Astro.cookies);
+    contexts = page.items;
+    contextState = 'success';
+   } catch (error) {
+    const status = error && typeof error === 'object' && 'status' in error ? error.status : null;
+    if (status === 401) throw error;
+    contextState = status === 403 ? 'denied' : 'failed';
+   }
+  }
  }
  if (!queryError) {
   const listed = await listStudentHabilitations(pagination, filters, Astro.cookies);
@@ -110,13 +138,14 @@ try {
  studentState = subjectState = groupState = contextState = 'failed';
  if (!queryError) periodState = 'failed';
 }
+if (!retainedContext && !contexts.some(matchesPair)) selectedPair = '';
 const canActivate = studentState === 'success' && contextState === 'success'
  && (students.length > 0 || Boolean(selectedStudent))
- && (contexts.length > 0 || Boolean(selectedPair));
+ && (contexts.length > 0 || Boolean(retainedContext));
 const previous = academicPaginationNavigation({ ...pagination, itemsLength: periods.length });
 function paramsFor(changes: Record<string, string> = {}) {
  const params = new URLSearchParams(search);
- for (const key of ['limit', 'offset', 'student_id', 'subject_id', 'academic_group_id', 'status', 'student_limit', 'student_offset', 'context_limit', 'context_offset', 'subject_limit', 'subject_offset', 'group_limit', 'group_offset', 'draft_student_id', 'draft_context', 'selector_page']) params.delete(key);
+ for (const key of ['limit', 'offset', 'student_id', 'subject_id', 'academic_group_id', 'status', 'student_limit', 'student_offset', 'context_limit', 'context_offset', 'subject_limit', 'subject_offset', 'group_limit', 'group_offset', 'draft_student_id', 'draft_context', 'context_pair', 'context_source_pair', 'context_source_offset', 'selector_page']) params.delete(key);
  params.set('limit', String(pagination.limit)); params.set('offset', String(pagination.offset));
  if (filters.studentId) params.set('student_id', filters.studentId);
  if (filters.subjectId) params.set('subject_id', filters.subjectId);
@@ -127,6 +156,10 @@ function paramsFor(changes: Record<string, string> = {}) {
  }
  if (selectedStudent) params.set('draft_student_id', selectedStudent);
  if (selectedPair) params.set('draft_context', selectedPair);
+ if (retainedContext) {
+  params.set('context_source_offset', String(sourceOffset));
+  params.set('context_source_pair', pairValue(retainedContext));
+ }
  for (const [key, value] of Object.entries(changes)) params.set(key, value);
  return `/student-habilitations?${params}`;
 }
@@ -137,7 +170,9 @@ const groupNavigation = academicPaginationNavigation({ ...catalogPagination.grou
 const studentLabel = (id: string) => { const student = students.find((item) => item.id.toLowerCase() === id.toLowerCase()); return student ? `${student.apellidos}, ${student.nombres} · ${student.codalumno}` : `Perfil de estudiante · ${id}`; };
 const subjectLabel = (id: string) => subjects.find((item) => item.id.toLowerCase() === id.toLowerCase())?.name ?? `Asignatura · ${id}`;
 const groupLabel = (id: string) => { const group = groups.find((item) => item.id.toLowerCase() === id.toLowerCase()); return group ? `${group.academic_year} · ${group.curriculum_semester} · ${group.name}` : `Grupo académico · ${id}`; };
-const pairValue = (link: SubjectGroupAssociation) => `${link.subject_id}|${link.academic_group_id}`;
+const contextLabel = (item: ActivationContext) => 'subject_name' in item
+ ? `${item.subject_name} · ${item.academic_year} · ${item.curriculum_semester} · ${item.academic_group_name}`
+ : `${subjectLabel(item.subject_id)} · ${groupLabel(item.academic_group_id)}`;
 const activationFeedback = activationResult?.error?.message ?? activationData?.error;
 const revocationFeedback = revocationResult?.error?.message ?? revocationData?.error;
 ---
@@ -172,8 +207,11 @@ const revocationFeedback = revocationResult?.error?.message ?? revocationData?.e
     {filters.studentId && <input type="hidden" name="filter_student_id" value={filters.studentId}/>} {filters.subjectId && <input type="hidden" name="subject_id" value={filters.subjectId}/>} {filters.academicGroupId && <input type="hidden" name="academic_group_id" value={filters.academicGroupId}/>} {filters.status && <input type="hidden" name="status" value={filters.status}/>}
     {Object.entries(catalogPagination).map(([name, coordinates]) => <><input type="hidden" name={`${name}_limit`} value={coordinates.limit}/><input type="hidden" name={`${name}_offset`} value={coordinates.offset}/></>)}
     <label for="activate-student">Perfil estudiante</label><select id="activate-student" name="student_id" required><option value="">Elegí un estudiante…</option>{selectedStudent && !students.some((item) => item.id.toLowerCase() === selectedStudent.toLowerCase()) && <option value={selectedStudent} selected>{studentLabel(selectedStudent)} (selección conservada)</option>}{students.map((item) => <option value={item.id} selected={selectedStudent.toLowerCase() === item.id.toLowerCase()}>{studentLabel(item.id)}</option>)}</select>
-    <label for="activate-context">Asignatura y grupo vinculados</label><select id="activate-context" name="context_pair" required><option value="">Elegí un contexto…</option>{selectedPair && !contexts.some((item) => pairValue(item).toLowerCase() === selectedPair.toLowerCase()) && <option value={selectedPair} selected>{subjectLabel(selectedPair.split('|')[0])} · {groupLabel(selectedPair.split('|')[1])} (selección conservada)</option>}{contexts.map((item) => <option value={pairValue(item)} selected={selectedPair.toLowerCase() === pairValue(item).toLowerCase()}>{subjectLabel(item.subject_id)} · {groupLabel(item.academic_group_id)}</option>)}</select>
-    <p>La navegación de catálogos conserva estas elecciones; no necesitás activar el período para cambiar de página.</p>
+    <label for="activate-context">Asignatura y grupo vinculados</label><select id="activate-context" name="context_pair" required><option value="">Elegí un contexto…</option>
+     {retainedContext && <option value={pairValue(retainedContext)} selected>{contextLabel(retainedContext)} (selección conservada)</option>}
+     {contexts.map((item) => <option value={pairValue(item)} selected={selectedPair.toLowerCase() === pairValue(item).toLowerCase()}>{contextLabel(item)}</option>)}</select>
+    {retainedContext && <><input type="hidden" name="context_source_offset" value={sourceOffset}/><input type="hidden" name="context_source_pair" value={pairValue(retainedContext)}/></>}
+    <p>Podés cambiar de página sin activar el período. Se conserva el perfil. El contexto se conserva si figura en la página actual o si podemos verificarlo en la página de origen del catálogo general. En el catálogo docente solo se conserva si aparece en la página actual.</p>
     {studentNavigation.previousOffset !== null && <button type="submit" formaction="/student-habilitations" formmethod="GET" formnovalidate name="selector_page" value={`student=${studentNavigation.previousOffset}`}>Estudiantes anteriores</button>}{studentNavigation.nextOffset !== null && <button type="submit" formaction="/student-habilitations" formmethod="GET" formnovalidate name="selector_page" value={`student=${studentNavigation.nextOffset}`}>Más estudiantes</button>}
     {contextNavigation.previousOffset !== null && <button type="submit" formaction="/student-habilitations" formmethod="GET" formnovalidate name="selector_page" value={`context=${contextNavigation.previousOffset}`}>Contextos anteriores</button>}{contextNavigation.nextOffset !== null && <button type="submit" formaction="/student-habilitations" formmethod="GET" formnovalidate name="selector_page" value={`context=${contextNavigation.nextOffset}`}>Más contextos</button>}
     {subjectNavigation.previousOffset !== null && <button type="submit" formaction="/student-habilitations" formmethod="GET" formnovalidate name="selector_page" value={`subject=${subjectNavigation.previousOffset}`}>Asignaturas anteriores</button>}{subjectNavigation.nextOffset !== null && <button type="submit" formaction="/student-habilitations" formmethod="GET" formnovalidate name="selector_page" value={`subject=${subjectNavigation.nextOffset}`}>Más asignaturas para etiquetas</button>}
@@ -191,6 +229,7 @@ const revocationFeedback = revocationResult?.error?.message ?? revocationData?.e
     <label>Estado<select name="status"><option value="">Todos</option><option value="active" selected={filters.status === 'active'}>Activos</option><option value="revoked" selected={filters.status === 'revoked'}>Revocados</option></select></label>
     <input type="hidden" name="limit" value={pagination.limit}/>
     {Object.entries(catalogPagination).map(([name, coordinates]) => <><input type="hidden" name={`${name}_limit`} value={coordinates.limit}/><input type="hidden" name={`${name}_offset`} value={coordinates.offset}/></>)}
+    {retainedContext && <><input type="hidden" name="context_source_offset" value={sourceOffset}/><input type="hidden" name="context_source_pair" value={pairValue(retainedContext)}/></>}
     {selectedStudent && <input type="hidden" name="draft_student_id" value={selectedStudent}/>} {selectedPair && <input type="hidden" name="draft_context" value={selectedPair}/>}<button type="submit">Filtrar</button>
    </form>
    {queryError && <p class="error" role="alert">{queryError}</p>}

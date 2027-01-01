@@ -154,6 +154,7 @@ export const server = {
 	createGroup: defineAction({
 		accept: 'form',
 		input: z.object({
+			career_id: UUID_INPUT,
 			academic_year: z.preprocess(
 				(value) => typeof value === 'string' && /^[0-9]+$/.test(value) ? Number(value) : value,
 				z.number().int().min(1).max(2_147_483_647),

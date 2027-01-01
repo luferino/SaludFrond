@@ -6,6 +6,7 @@ import Layout from '../layouts/Layout.astro';
 import '../styles/academic-panels.css';
 import GroupForm from '../pods/group/components/GroupForm.astro';
 import GroupList from '../pods/group/components/GroupList.astro';
+import { listCareerOptions, type CareerOption } from '../pods/subject/api';
 import { listGroups } from '../pods/group/api';
 import { INVALID_CAREER_CONTEXT, INVALID_LIST_SEARCH, parseCareerContext, parseListSearch } from '../pods/subject/list-search';
 import type { GroupSummary } from '../pods/group/api';
@@ -26,6 +27,7 @@ let invalidMessage = 'Revisá los parámetros de paginación.';
 let q = '';
 const searchParams = Astro.url.searchParams;
 let careerId = '';
+let careers: CareerOption[] | null = null;
 
 try {
 	const career = parseCareerContext(searchParams);
@@ -38,6 +40,7 @@ try {
 	limit = pagination.limit;
 	const result = await listGroups(pagination, Astro.cookies, q, careerId);
 	state = result.state;
+	careers = await listCareerOptions(Astro.cookies);
 	if (result.state === 'success') {
 		items = result.page.items;
 		({ previousOffset, nextOffset } = academicPaginationNavigation({
@@ -68,7 +71,7 @@ try {
 			<h1 id="groups-title">Grupos académicos</h1>
 			<p>Consultá los grupos disponibles en el catálogo académico.</p>
 		</header>
-		<GroupForm result={actionResult} />
+		<GroupForm result={actionResult} careers={careers} careerId={careerId} />
 		<GroupList
 			state={state}
 			items={items}

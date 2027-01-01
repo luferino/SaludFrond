@@ -21,8 +21,13 @@ function parameter(params: URLSearchParams, name: string, fallback: number, max:
  const n = Number(values[0]); if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error(`El parámetro ${name} no es válido.`); return n;
 }
 export async function listTeacherContexts(page: {limit:number;offset:number}, cookies: AstroCookies): Promise<Page<AssignmentContext>> {
- assertPagination(page);
- const result = await apiFetch<unknown>(`/patient-assignment-options/contexts?${paginationQuery(page)}`, { cookies });
+ return listContexts('/patient-assignment-options/contexts', page, cookies);
+}
+export async function listHabilitationContexts(page: {limit:number;offset:number}, cookies: AstroCookies): Promise<Page<AssignmentContext>> {
+ return listContexts('/student-habilitations/contexts', page, cookies);
+}
+async function listContexts(path: '/patient-assignment-options/contexts' | '/student-habilitations/contexts', page: {limit:number;offset:number}, cookies: AstroCookies): Promise<Page<AssignmentContext>> {
+ const result = await apiFetch<unknown>(`${path}?${paginationQuery(page)}`, { cookies });
  return validatePage(result, page, (v) => {
   if (!record(v) || !uuid(v.subject_id) || !text(v.subject_name) || !uuid(v.academic_group_id) || !text(v.academic_group_name) || !Number.isInteger(v.academic_year) || !Number.isInteger(v.curriculum_semester)) throw new Error('La respuesta de contextos docentes no es válida.');
   return { subject_id:v.subject_id, subject_name:v.subject_name, academic_group_id:v.academic_group_id, academic_group_name:v.academic_group_name, academic_year:v.academic_year, curriculum_semester:v.curriculum_semester };

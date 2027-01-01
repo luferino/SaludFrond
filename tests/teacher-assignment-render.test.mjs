@@ -138,7 +138,7 @@ test('active assignments use only the verified context and identify patient, ass
  const form = section.match(/<form method="POST" action="end"[\s\S]*?<\/form>/)?.[0] ?? '';
  assert.match(form, /name="end_reason" required/);
  assert.match(form, /type="checkbox" name="confirm" value="end" required/);
- assert.match(form, /María Ríos[\s\S]*Ana Pérez/);
+ assert.match(form, /Confirmo que quiero finalizar la asignación #9223372036854775807 de María Ríos a Ana Pérez\./);
  assert.match(form, /Finalizar asignación/);
 });
 

@@ -1,9 +1,11 @@
 import type { AstroCookies } from 'astro';
+import { isCareerId } from '../../subject/api';
 import { createGroup } from '../api';
 
 const MAX_INT32 = 2_147_483_647;
 
 interface GroupInput {
+	career_id: unknown;
 	academic_year: unknown;
 	curriculum_semester: unknown;
 	name: unknown;
@@ -42,8 +44,13 @@ export async function handleCreateGroup(
 		return { success: false as const, error: 'Ingresá un nombre para el grupo.' };
 	}
 
+	if (!isCareerId(input.career_id)) {
+		return { success: false as const, error: 'Seleccioná una carrera válida.' };
+	}
+
 	try {
 		const group = await createGroup({
+			career_id: input.career_id,
 			academic_year: input.academic_year,
 			curriculum_semester: input.curriculum_semester,
 			name: input.name.trim(),

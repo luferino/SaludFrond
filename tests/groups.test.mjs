@@ -69,7 +69,7 @@ async function evaluate(path, options = {}) {
 	if (path.endsWith('.astro')) {
 		const frontmatter = code.split('---')[1].replace(/^export const prerender[^\n]*\n/m, '');
 		const imports = frontmatter.match(/^import .*;\r?$/gm) ?? [];
-		code = `${imports.join('\n')}\nexport async function render() { ${frontmatter.replace(/^import .*;\r?$/gm, '')}\nreturn { state, items, limit, q, careerId, previousOffset, nextOffset, invalidMessage, actionResult }; }`;
+		code = `${imports.join('\n')}\nexport async function render() { ${frontmatter.replace(/^import .*;\r?$/gm, '')}\nreturn { state, items, limit, q, careerId, previousOffset, nextOffset, invalidMessage, actionResult, careers }; }`;
 	}
 	const module = await compile(code, new URL(path, root).href);
 	await module.evaluate();
@@ -82,13 +82,13 @@ async function evaluateApi(options = {}) {
 	return { ...result, api: result.value };
 }
 
-async function evaluateForm(actionResult) {
+async function evaluateForm(actionResult, props = {}) {
 	const code = await source(formPath);
 	const frontmatter = code.split('---')[1];
 	const imports = frontmatter.match(/^import .*;\r?$/gm) ?? [];
-	const body = `${imports.join('\n')}\nexport function render() { ${frontmatter.replace(/^import .*;\r?$/gm, '')}\nreturn { success, frameworkError, fieldErrors, feedback }; }`;
+	const body = `${imports.join('\n')}\nexport function render() { ${frontmatter.replace(/^import .*;\r?$/gm, '')}\nreturn { success, frameworkError, fieldErrors, feedback, canCreate, selectedCareerId }; }`;
 	const output = ts.transpileModule(body, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-	const sandbox = vm.createContext({ Astro: { props: { result: actionResult } } });
+	const sandbox = vm.createContext({ Astro: { props: { result: actionResult, ...props } } });
 	const module = new vm.SourceTextModule(output, { context: sandbox, identifier: new URL(formPath, root).href });
 	await module.link(async () => new vm.SyntheticModule(['actions', 'isInputError'], function () {
 		this.setExport('actions', { createGroup: 'createGroup' });
@@ -152,14 +152,14 @@ async function evaluateRegistry() {
 
 const pagination = { limit: 7, offset: 14 };
 
-test('createGroup posts exactly the trimmed three-field payload with bearer auth and preserves cookies', async () => {
+test('createGroup posts exactly the trimmed four-field payload with bearer auth and preserves cookies', async () => {
 	const created = {
 		id: 'group-201', academic_year: 2026, curriculum_semester: 8, name: 'Trayecto Norte',
 		created_by: 'backend-user', created_at: '2026-02-01T12:00:00Z',
 	};
 	const result = await evaluate(actionPath, { status: 201, response: created });
 	const group = await result.value.handleCreateGroup({
-		academic_year: 2026, curriculum_semester: 8, name: '  Trayecto Norte  ',
+		academic_year: 2026, curriculum_semester: 8, name: '  Trayecto Norte  ', career_id: careerId, extra: 'ignored',
 	}, { cookies: result.cookies });
 	assert.deepEqual(plain(group), { success: true, group: created });
 	assert.equal(result.requests.length, 1);
@@ -169,9 +169,9 @@ test('createGroup posts exactly the trimmed three-field payload with bearer auth
 	assert.equal(result.requests[0].headers.Authorization, 'Bearer operator-token');
 	assert.equal(result.requests[0].headers['Content-Type'], 'application/json');
 	assert.deepEqual(JSON.parse(result.requests[0].body), {
-		academic_year: 2026, curriculum_semester: 8, name: 'Trayecto Norte',
+		academic_year: 2026, curriculum_semester: 8, name: 'Trayecto Norte', career_id: careerId,
 	});
-	assert.deepEqual(Object.keys(JSON.parse(result.requests[0].body)).sort(), ['academic_year', 'curriculum_semester', 'name']);
+	assert.deepEqual(Object.keys(JSON.parse(result.requests[0].body)).sort(), ['academic_year', 'career_id', 'curriculum_semester', 'name']);
 	assert.equal(result.cookieState.value, 'operator-token');
 	assert.deepEqual(result.writes, []);
 });
@@ -179,30 +179,42 @@ test('createGroup posts exactly the trimmed three-field payload with bearer auth
 test('registered group schema preprocesses form values and enforces positive int32', async () => {
 	const action = await evaluateRegistry();
 	const schema = action.input;
-	assert.deepEqual(plain(schema.parse({ academic_year: '2025', curriculum_semester: '8', name: '  Nombre  ' })), {
-		academic_year: 2025, curriculum_semester: 8, name: 'Nombre',
+	assert.deepEqual(plain(schema.parse({ career_id: careerId, academic_year: '2025', curriculum_semester: '8', name: '  Nombre  ' })), {
+		career_id: careerId, academic_year: 2025, curriculum_semester: 8, name: 'Nombre',
 	});
-	assert.deepEqual(plain(schema.parse({ academic_year: '2147483647', curriculum_semester: '2147483647', name: ' Grupo ' })), {
-		academic_year: 2_147_483_647, curriculum_semester: 2_147_483_647, name: 'Grupo',
+	assert.deepEqual(plain(schema.parse({ career_id: careerId, academic_year: '2147483647', curriculum_semester: '2147483647', name: ' Grupo ' })), {
+		career_id: careerId, academic_year: 2_147_483_647, curriculum_semester: 2_147_483_647, name: 'Grupo',
 	});
 	for (const invalid of ['', undefined, 'abc', '0', '-1', '1.5', '2147483648']) {
-		assert.equal(schema.safeParse({ academic_year: invalid, curriculum_semester: '8', name: 'Grupo' }).success, false);
-		assert.equal(schema.safeParse({ academic_year: '2025', curriculum_semester: invalid, name: 'Grupo' }).success, false);
+		assert.equal(schema.safeParse({ career_id: careerId, academic_year: invalid, curriculum_semester: '8', name: 'Grupo' }).success, false);
+		assert.equal(schema.safeParse({ career_id: careerId, academic_year: '2025', curriculum_semester: invalid, name: 'Grupo' }).success, false);
 	}
-	assert.equal(schema.safeParse({ academic_year: '2025', curriculum_semester: '8', name: '  ' }).success, false);
+	assert.equal(schema.safeParse({ career_id: careerId, academic_year: '2025', curriculum_semester: '8', name: '  ' }).success, false);
+});
+
+test('group schema and handler reject missing or malformed careers without a request', async () => {
+	const { input } = await evaluateRegistry();
+	const result = await evaluate(actionPath);
+	for (const career_id of [undefined, '', 'invalid', [careerId]]) {
+		const group = { career_id, academic_year: 2025, curriculum_semester: 8, name: 'Grupo' };
+		assert.equal(input.safeParse(group).success, false);
+		const response = await result.value.handleCreateGroup(group, { cookies: result.cookies });
+		assert.match(response.error, /carrera/);
+	}
+	assert.equal(result.requests.length, 0);
 });
 
 test('create handler rejects invalid values before requests and maps backend outcomes safely', async () => {
 	const invalid = await evaluate(actionPath);
 	for (const value of [undefined, null, '', '8', 'abc', 0, -1, 1.5, 2_147_483_648, NaN]) {
 		for (const field of ['academic_year', 'curriculum_semester']) {
-			const input = { academic_year: 2025, curriculum_semester: 8, name: 'Grupo', [field]: value };
+			const input = { career_id: careerId, academic_year: 2025, curriculum_semester: 8, name: 'Grupo', [field]: value };
 			const response = await invalid.value.handleCreateGroup(input, { cookies: invalid.cookies });
 			assert.equal(response.success, false, `${field}: ${String(value)}`);
 		}
 	}
 	for (const name of [undefined, null, '', '   ', 42]) {
-		const response = await invalid.value.handleCreateGroup({ academic_year: 2025, curriculum_semester: 8, name }, { cookies: invalid.cookies });
+		const response = await invalid.value.handleCreateGroup({ career_id: careerId, academic_year: 2025, curriculum_semester: 8, name }, { cookies: invalid.cookies });
 		assert.equal(response.success, false, `name: ${String(name)}`);
 	}
 	assert.equal(invalid.requests.length, 0);
@@ -211,7 +223,7 @@ test('create handler rejects invalid values before requests and maps backend out
 		[409, 'año académico, semestre curricular y nombre exactos', false], [500, 'No se pudo crear el grupo', false],
 	]) {
 		const result = await evaluate(actionPath, { status, response: { error: { code: 'PRIVATE', message: 'Backend detail' } } });
-		const response = await result.value.handleCreateGroup({ academic_year: 2025, curriculum_semester: 8, name: ' Grupo ' }, { cookies: result.cookies });
+		const response = await result.value.handleCreateGroup({ career_id: careerId, academic_year: 2025, curriculum_semester: 8, name: ' Grupo ' }, { cookies: result.cookies });
 		assert.equal(response.success, false);
 		assert.match(response.error, new RegExp(phrase, 'i'));
 		assert.doesNotMatch(response.error, /PRIVATE|Backend detail/);
@@ -219,7 +231,7 @@ test('create handler rejects invalid values before requests and maps backend out
 		assert.deepEqual(result.writes.map(([kind]) => kind), clears ? ['delete'] : []);
 	}
 	const offline = await evaluate(actionPath, { networkError: true });
-	const response = await offline.value.handleCreateGroup({ academic_year: 2025, curriculum_semester: 8, name: 'Grupo' }, { cookies: offline.cookies });
+	const response = await offline.value.handleCreateGroup({ career_id: careerId, academic_year: 2025, curriculum_semester: 8, name: 'Grupo' }, { cookies: offline.cookies });
 	assert.equal(response.error, 'No se pudo conectar con el servicio. Probá de nuevo más tarde.');
 	assert.equal(offline.cookieState.value, 'operator-token');
 	assert.deepEqual(offline.writes, []);
@@ -232,7 +244,7 @@ test('409 feedback comes from the backend tuple and same-name creation remains a
 			{ status: 201, body: { id: 'group-new', academic_year: 2025, curriculum_semester: 8, name: 'Grupo', created_by: null, created_at: '2026-01-01' } },
 		],
 	});
-	const input = { academic_year: 2025, curriculum_semester: 8, name: 'Grupo' };
+	const input = { career_id: careerId, academic_year: 2025, curriculum_semester: 8, name: 'Grupo' };
 	const conflict = await result.value.handleCreateGroup(input, { cookies: result.cookies });
 	const created = await result.value.handleCreateGroup(input, { cookies: result.cookies });
 	assert.match(conflict.error, /año académico, semestre curricular y nombre exactos/i);
@@ -299,6 +311,27 @@ test('401 propagates through apiFetch and clears the session cookie', async () =
 	assert.equal(result.requests.length, 1);
 	assert.equal(result.cookieState.value, undefined);
 	assert.deepEqual(plain(result.writes), [['delete', 'session', { path: '/' }]]);
+});
+
+test('group creation selects only matching catalog careers and leaves the list usable without options', async () => {
+	const career = { id: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'Salud', code: 'SAL' };
+	const groups = { items: [sample()], limit: 50, offset: 0 };
+	const page = await evaluate(pagePath, {
+		url: `https://frontend.invalid/groups?career_id=${career.id.toUpperCase()}`,
+		responses: [groups, { items: [career] }],
+	});
+	assert.equal(page.requests[1].url, 'https://backend.invalid/careers');
+	assert.equal(page.requests[1].headers.Authorization, 'Bearer operator-token');
+	const form = await evaluateForm(undefined, page.value);
+	assert.equal(form.canCreate, true);
+	assert.equal(form.selectedCareerId, career.id);
+	assert.equal((await evaluateForm(undefined, { careers: page.value.careers, careerId })).selectedCareerId, '');
+	for (const catalog of [{ items: [] }, { items: [{ ...career, id: 'bad' }] }, { status: 403 }]) {
+		const result = await evaluate(pagePath, { responses: [groups, catalog] });
+		assert.deepEqual(plain(result.value.items), groups.items);
+		assert.deepEqual(plain(result.value.careers), catalog.items?.length === 0 ? [] : null);
+		assert.equal((await evaluateForm(undefined, result.value)).canCreate, false);
+	}
 });
 
 test('groups listing applies default and custom pagination to authenticated requests', async () => {
@@ -502,7 +535,7 @@ test('POST 201 identity survives independent GET 403 and 500 with the same sessi
 		const sessionToken = 'distinctive-group-session';
 		const post = await evaluate(actionPath, { status: 201, response: created, token: sessionToken });
 		const actionResult = { data: await post.value.handleCreateGroup({
-			academic_year: 2026, curriculum_semester: 8, name: ' Cohorte Norte ',
+			career_id: careerId, academic_year: 2026, curriculum_semester: 8, name: ' Cohorte Norte ',
 		}, { cookies: post.cookies }) };
 		const page = await evaluate(pagePath, {
 			status, cookieState: post.cookieState, actionResult,
@@ -515,7 +548,7 @@ test('POST 201 identity survives independent GET 403 and 500 with the same sessi
 		assert.deepEqual(post.writes, []);
 		assert.deepEqual(page.writes, []);
 		assert.equal(post.requests.length, 1);
-		assert.equal(page.requests.length, 1);
+		assert.equal(page.requests.length, 2);
 		assert.equal(page.requests[0].method, 'GET');
 		assert.equal(page.requests[0].headers.Authorization, `Bearer ${sessionToken}`);
 		assert.equal(page.cookieState.value, sessionToken);
@@ -529,7 +562,7 @@ test('GET 200 and POST 403 remain independent and form displays framework and ha
 	const sessionToken = 'distinctive-group-session';
 	const post = await evaluate(actionPath, { status: 403, response: { error: { message: 'forbidden' } }, token: sessionToken });
 	const actionResult = { data: await post.value.handleCreateGroup({
-		academic_year: 2025, curriculum_semester: 8, name: 'Grupo',
+		career_id: careerId, academic_year: 2025, curriculum_semester: 8, name: 'Grupo',
 	}, { cookies: post.cookies }) };
 	const list = await evaluate(pagePath, {
 		cookieState: post.cookieState,
@@ -544,7 +577,7 @@ test('GET 200 and POST 403 remain independent and form displays framework and ha
 	assert.equal(post.requests.length, 1);
 	assert.equal(post.requests[0].method, 'POST');
 	assert.equal(post.requests[0].responseStatus, 403);
-	assert.equal(list.requests.length, 1);
+	assert.equal(list.requests.length, 2);
 	assert.equal(list.requests[0].method, 'GET');
 	assert.equal(list.requests[0].responseStatus, 200);
 	assert.equal(post.cookieState.value, sessionToken);
@@ -556,7 +589,7 @@ test('GET 200 and POST 403 remain independent and form displays framework and ha
 
 test('group form exposes labeled bounded fields, accessible feedback and created identity', async () => {
 	const pageSource = await source(pagePath);
-	assert.match(pageSource, /<GroupForm result={actionResult} \/>/);
+	assert.match(pageSource, /<GroupForm result={actionResult} careers={careers} careerId={careerId} \/>/);
 	const form = await source(formPath);
 	for (const text of ['Año académico', 'Semestre curricular', 'Nombre', 'min="1"', 'max="2147483647"', 'step="1"', 'role="status"', 'role="alert"', 'created_by', 'created_at', 'result?.data?.success ? result.data.group']) {
 		assert.ok(form.includes(text), `missing form contract: ${text}`);
@@ -564,6 +597,12 @@ test('group form exposes labeled bounded fields, accessible feedback and created
 	assert.match(form, /fieldErrors\.academic_year/);
 	assert.match(form, /fieldErrors\.curriculum_semester/);
 	assert.match(form, /fieldErrors\.name/);
+	assert.match(form, /fieldErrors\.career_id/);
+	assert.ok(form.includes('<select id="group-career" name="career_id" required disabled={!canCreate}>'));
+	assert.ok(form.includes('selected={career.id === selectedCareerId}'));
+	assert.ok(form.includes('<button type="submit" disabled={!canCreate}>'));
+	assert.match(form, /No hay carreras disponibles/);
+	assert.match(form, /No se pudieron cargar las carreras/);
 });
 
 test('group list exposes Spanish labels, accessible states, bounded navigation and shared palette', async () => {
