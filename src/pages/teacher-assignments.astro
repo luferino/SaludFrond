@@ -1,12 +1,47 @@
 ---
 export const prerender = false;
 import { actions } from 'astro:actions';
+import { listTeacherPatients, type TeacherPatient } from '../pods/teacher-clinical/api';
 import Layout from '../layouts/Layout.astro';
 import { ApiError } from '../shared/apiClient';
 import { getSession } from '../shared/session';
 import { listAvailablePatients, listTeacherContexts, listTeacherStudents, parseTeacherAssignmentFilters, parseTeacherAssignmentPagination } from '../pods/teacher-assignment/api';
 
 Astro.response.headers.set('Cache-Control', 'no-store');
+const endResult = Astro.getActionResult(actions.endTeacherAssignment);
+if (endResult) {
+ const data = endResult.data;
+ const params = new URLSearchParams();
+ if (data && 'context' in data && data.context) {
+  params.set('context', data.context);
+  params.set('current_context', data.context);
+  for (const key of ['limit','offset','active_limit','active_offset','student_limit','student_offset','patient_limit','patient_offset'] as const) {
+   params.set(key, String(data[key]));
+  }
+ }
+ const target = '/teacher-assignments?' + params;
+ if (data?.outcome === 'expired') return Astro.redirect(`/auth/login?returnTo=${encodeURIComponent(target)}`, 303);
+ if (data && 'q' in data && data.q) params.set('q', data.q);
+ // Keep the outcome out of user-editable links and separate concurrent submissions.
+ const notice = crypto.randomUUID();
+ Astro.cookies.set('end-' + notice, data?.outcome ?? 'uncertain', {
+  httpOnly: true, sameSite: 'lax', path: '/teacher-assignments', maxAge: 60,
+ });
+ params.set('notice', notice);
+ return Astro.redirect('/teacher-assignments?' + params, 303);
+}
+const endMessages = new Map([
+ ['ended', 'Asignación finalizada correctamente.'],
+ ['invalid', 'Revisá la selección, el motivo y la confirmación.'],
+ ['denied', 'No tenés permiso para finalizar esta asignación.'],
+ ['conflict', 'La asignación o el estudiante cambió. Revisá la lista actualizada.'],
+ ['unavailable', 'No se pudo verificar la asignación. No se envió la solicitud.'],
+ ['uncertain', 'No se pudo confirmar la finalización. Verificá el estado antes de volver a intentarlo.'],
+]);
+const notice = Astro.url.searchParams.get('notice') ?? '';
+const noticeKey = 'end-' + notice;
+const endOutcome = /^[0-9a-f-]{36}$/.test(notice) ? Astro.cookies.get(noticeKey)?.value : undefined;
+if (endOutcome) Astro.cookies.delete(noticeKey, { path: '/teacher-assignments' });
 const token = getSession(Astro.cookies);
 if (!token) return Astro.redirect(`/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`);
 const action = Astro.getActionResult(actions.createTeacherAssignment);
@@ -27,6 +62,9 @@ let studentSearch = '';
 let queryValid = true;
 let contextPage = { limit:50, offset:0 };
 let studentPage = { limit:50, offset:0 };
+let activePage = { limit:50, offset:0 };
+let activeAssignments: TeacherPatient[] = [];
+let activeError = '';
 let patientPage = { limit:50, offset:0 };
 let contexts: Awaited<ReturnType<typeof listTeacherContexts>>['items'] = [];
 let students: Awaited<ReturnType<typeof listTeacherStudents>>['items'] = [];
@@ -57,6 +95,8 @@ try {
  const requestedContextPage = pageFor('');
  const requestedStudentPage = pageFor('student_');
  const requestedPatientPage = pageFor('patient_');
+ const requestedActivePage = pageFor('active_');
+ if (actionFailed || preserveDependentPages) activePage = requestedActivePage;
  contextPage = requestedContextPage;
  studentPage = actionFailed || preserveDependentPages ? requestedStudentPage : {limit:50,offset:0};
  patientPage = actionFailed || preserveDependentPages ? requestedPatientPage : {limit:50,offset:0};
@@ -92,12 +132,25 @@ if (contextValid) {
    patientsState = error instanceof ApiError && error.status === 403 ? 'denied' : 'failed';
   }
  }
+ try {
+  const { items } = await listTeacherPatients(activePage, Astro.cookies, {
+   subject_id: subjectId, academic_group_id: groupId,
+  });
+  if (items.some(item => item.subject_id !== subjectId || item.academic_group_id !== groupId)) {
+   throw new Error('Contexto de asignación incorrecto.');
+  }
+  activeAssignments = items;
+ } catch (error) {
+  if (error instanceof ApiError && error.status === 401) return Astro.redirect(`/auth/login?returnTo=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`);
+  activeError = error instanceof ApiError && error.status === 403
+   ? 'No tenés permiso para consultar las asignaciones activas.'
+   : 'No se pudieron cargar las asignaciones activas.';
+ }
 } else if (!submittedContextValid) { selectedStudent = ''; selectedPatient = ''; }
-const coordinates = (context: {limit:number;offset:number}, student: {limit:number;offset:number}, patient: {limit:number;offset:number}) => ({contextLimit:context.limit,contextOffset:context.offset,studentLimit:student.limit,studentOffset:student.offset,patientLimit:patient.limit,patientOffset:patient.offset});
-const nav = (name:string, offset:number, limit:number, context:string, current = coordinates(contextPage,studentPage,patientPage)) => {
+const nav = (name: '' | 'student_' | 'patient_' | 'active_', offset:number, limit:number, context:string) => {
  const params = new URLSearchParams(); if (context) params.set('context',context); params.set('current_context',context); if (studentSearch) params.set('q',studentSearch);
- const pages = { context: {limit:current.contextLimit,offset:current.contextOffset}, student: {limit:current.studentLimit,offset:current.studentOffset}, patient: {limit:current.patientLimit,offset:current.patientOffset} };
- const target = name === '' ? 'context' : name.startsWith('student_') ? 'student' : 'patient';
+ const pages = { context: contextPage, student: studentPage, patient: patientPage, active: activePage };
+ const target = ({ '':'context', student_:'student', patient_:'patient', active_:'active' } as const)[name];
  pages[target] = {limit,offset};
  for (const [key,page] of Object.entries(pages)) { params.set(key === 'context' ? 'limit' : `${key}_limit`,String(page.limit)); params.set(key === 'context' ? 'offset' : `${key}_offset`,String(page.offset)); }
  return `?${params}`;
@@ -109,6 +162,7 @@ const optionLabel = (name:string, surname:string) => `${name} ${surname}`;
 <Layout>
  <main aria-labelledby="assignment-title">
   <header><p class="eyebrow">Gestión / Asignaciones</p><h1 id="assignment-title">Crear asignación de paciente</h1><p>Elegí un contexto docente activo y seleccioná un estudiante habilitado y un paciente disponible.</p></header>
+  {endOutcome && endMessages.has(endOutcome) && <p role={endOutcome === 'ended' ? 'status' : 'alert'}>{endMessages.get(endOutcome)}</p>}
   {queryError && <p role="alert">{queryError}</p>}
   {createdId && <p role="status">Asignación creada correctamente (#{createdId}).</p>}
   <section aria-labelledby="context-title"><h2 id="context-title">Contexto académico</h2>
@@ -118,6 +172,7 @@ const optionLabel = (name:string, surname:string) => `${name} ${surname}`;
     <input type="hidden" name="q" value={studentSearch} />
     <input type="hidden" name="student_limit" value={studentPage.limit} /><input type="hidden" name="student_offset" value={studentPage.offset} />
     <input type="hidden" name="patient_limit" value={patientPage.limit} /><input type="hidden" name="patient_offset" value={patientPage.offset} />
+    <input type="hidden" name="active_limit" value={activePage.limit} /><input type="hidden" name="active_offset" value={activePage.offset} />
     <label for="context">Contexto</label><select id="context" name="context" required><option value="">Elegí contexto…</option>{contexts.map((item) => { const value = `${item.subject_id}:${item.academic_group_id}`; return <option value={value} selected={selectedContext===value}>{item.subject_name} — {item.academic_group_name} ({item.academic_year}, semestre {item.curriculum_semester})</option>; })}</select>
     <button type="submit">Cargar estudiantes y pacientes</button>
     <nav aria-label="Paginación de contextos">{showPrevious(contextPage) && <a href={nav('',Math.max(0,contextPage.offset-contextPage.limit),contextPage.limit,selectedContext)}>Anterior</a>} {showNext(contextPage,contexts.length) && <a href={nav('',contextPage.offset+contextPage.limit,contextPage.limit,selectedContext)}>Siguiente</a>}</nav>
@@ -129,6 +184,7 @@ const optionLabel = (name:string, surname:string) => `${name} ${surname}`;
     <input type="hidden" name="limit" value={contextPage.limit} /><input type="hidden" name="offset" value={contextPage.offset} />
     <input type="hidden" name="student_limit" value={studentPage.limit} /><input type="hidden" name="student_offset" value="0" />
     <input type="hidden" name="patient_limit" value={patientPage.limit} /><input type="hidden" name="patient_offset" value={patientPage.offset} />
+    <input type="hidden" name="active_limit" value={activePage.limit} /><input type="hidden" name="active_offset" value={activePage.offset} />
     <label for="student-search">Buscar estudiante habilitado</label><input id="student-search" name="q" value={studentSearch} maxlength="100" />
     <button type="submit">Buscar</button>
    </form>
@@ -138,12 +194,59 @@ const optionLabel = (name:string, surname:string) => `${name} ${surname}`;
     <input type="hidden" name="limit" value={contextPage.limit} /><input type="hidden" name="offset" value={contextPage.offset} />
     <input type="hidden" name="student_limit" value={studentPage.limit} /><input type="hidden" name="student_offset" value={studentPage.offset} />
     <input type="hidden" name="patient_limit" value={patientPage.limit} /><input type="hidden" name="patient_offset" value={patientPage.offset} />
+    <input type="hidden" name="active_limit" value={activePage.limit} /><input type="hidden" name="active_offset" value={activePage.offset} />
     {studentsState === 'unauthorized' ? <p role="alert">Tu sesión venció. Iniciá sesión nuevamente.</p> : studentsState === 'denied' ? <p role="alert">No tenés permiso para consultar estudiantes habilitados.</p> : studentsState === 'failed' ? <p role="alert">No se pudieron cargar los estudiantes habilitados.</p> : students.length === 0 ? <><p>No hay estudiantes habilitados en este contexto.</p><nav aria-label="Paginación de estudiantes">{showPrevious(studentPage) && <a href={nav('student_',Math.max(0,studentPage.offset-studentPage.limit),studentPage.limit,selectedContext)}>Anterior</a>}</nav></> : <div><label for="student">Estudiante habilitado</label><select id="student" name="student_habilitation_id" required><option value="">Elegí estudiante…</option>{students.map((item) => <option value={item.student_habilitation_id} selected={selectedStudent===item.student_habilitation_id}>{optionLabel(item.nombres,item.apellidos)}</option>)}</select><nav aria-label="Paginación de estudiantes">{showPrevious(studentPage) && <a href={nav('student_',Math.max(0,studentPage.offset-studentPage.limit),studentPage.limit,selectedContext)}>Anterior</a>} {showNext(studentPage,students.length) && <a href={nav('student_',studentPage.offset+studentPage.limit,studentPage.limit,selectedContext)}>Siguiente</a>}</nav></div>}
     {patientsState === 'unauthorized' ? <p role="alert">Tu sesión venció. Iniciá sesión nuevamente.</p> : patientsState === 'denied' ? <p role="alert">No tenés permiso para consultar pacientes disponibles.</p> : patientsState === 'failed' ? <p role="alert">No se pudieron cargar los pacientes disponibles.</p> : patients.length === 0 ? <><p>No hay pacientes disponibles en este contexto.</p><nav aria-label="Paginación de pacientes">{showPrevious(patientPage) && <a href={nav('patient_',Math.max(0,patientPage.offset-patientPage.limit),patientPage.limit,selectedContext)}>Anterior</a>}</nav></> : <div><label for="patient">Paciente disponible</label><select id="patient" name="patient_id" required><option value="">Elegí paciente…</option>{patients.map((item) => <option value={item.patient_id} selected={selectedPatient===item.patient_id}>{optionLabel(item.nombres,item.apellidos)}</option>)}</select><nav aria-label="Paginación de pacientes">{showPrevious(patientPage) && <a href={nav('patient_',Math.max(0,patientPage.offset-patientPage.limit),patientPage.limit,selectedContext)}>Anterior</a>} {showNext(patientPage,patients.length) && <a href={nav('patient_',patientPage.offset+patientPage.limit,patientPage.limit,selectedContext)}>Siguiente</a>}</nav></div>}
     <button type="submit" disabled={studentsState!=='success'||patientsState!=='success'||students.length===0||patients.length===0}>Crear asignación</button>
    </form>
   </section>}
   {errorText && <p role="alert">{errorText}</p>}
+  {contextValid && <section aria-labelledby="active-title">
+   <h2 id="active-title">Asignaciones activas</h2>
+   {activeError ? <p role="alert">{activeError}</p> : <>
+    {activeAssignments.length === 0 ? <p>No hay asignaciones activas en esta página.</p> :
+     <ul>{activeAssignments.map(item => {
+      const matches = students.filter(student => student.student_habilitation_id === item.student_habilitation_id);
+      const identifiable = matches.length === 1 && activeAssignments.filter(row => row.id === item.id || row.patient_id === item.patient_id).length === 1;
+      return <li>
+       <strong>{optionLabel(item.nombres, item.apellidos)}</strong> — Asignación #{item.id}
+       <p>Estudiante actual: {matches.length === 1
+        ? optionLabel(matches[0].nombres, matches[0].apellidos)
+        : 'Nombre no disponible. Buscá al estudiante entre los habilitados.'}</p>
+       {identifiable && <details>
+        <summary>Finalizar asignación #{item.id}</summary>
+        <form method="POST" action={actions.endTeacherAssignment}>
+         <input type="hidden" name="id" value={item.id} />
+         <input type="hidden" name="patient_id" value={item.patient_id} />
+         <input type="hidden" name="student_habilitation_id" value={item.student_habilitation_id} />
+         <input type="hidden" name="student_id" value={matches[0].student_id} />
+         <input type="hidden" name="subject_id" value={item.subject_id} />
+         <input type="hidden" name="academic_group_id" value={item.academic_group_id} />
+         <input type="hidden" name="q" value={studentSearch} />
+         <input type="hidden" name="limit" value={contextPage.limit} />
+         <input type="hidden" name="offset" value={contextPage.offset} />
+         <input type="hidden" name="student_limit" value={studentPage.limit} />
+         <input type="hidden" name="student_offset" value={studentPage.offset} />
+         <input type="hidden" name="patient_limit" value={patientPage.limit} />
+         <input type="hidden" name="patient_offset" value={patientPage.offset} />
+         <input type="hidden" name="active_limit" value={activePage.limit} />
+         <input type="hidden" name="active_offset" value={activePage.offset} />
+         <label>Motivo de finalización <textarea name="end_reason" required></textarea></label>
+         <label><input type="checkbox" name="confirm" value="end" required />
+          Confirmo que quiero finalizar la asignación #{item.id} de {optionLabel(item.nombres,item.apellidos)}
+          a {optionLabel(matches[0].nombres,matches[0].apellidos)}.
+         </label>
+         <button type="submit">Finalizar asignación</button>
+        </form>
+       </details>}
+      </li>;
+     })}</ul>}
+    <nav aria-label="Paginación de asignaciones activas">
+     {showPrevious(activePage) && <a href={nav('active_',Math.max(0,activePage.offset-activePage.limit),activePage.limit,selectedContext)}>Anterior</a>}
+     {showNext(activePage,activeAssignments.length) && <a href={nav('active_',activePage.offset+activePage.limit,activePage.limit,selectedContext)}>Siguiente</a>}
+    </nav>
+   </>}
+  </section>}
  </main>
 </Layout>
 <style>

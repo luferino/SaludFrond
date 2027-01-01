@@ -117,6 +117,8 @@ async function evaluateRegistry() {
 		'../pods/reception-patient/actions': ['matchReceptionPatient', 'reuseReceptionPatient', 'registerReceptionPatient', 'updateReceptionPatientContact'],
 		'../pods/reception-availability/actions': ['searchReceptionAvailabilityPatient', 'enableReceptionAvailability', 'withdrawReceptionAvailability'],
 		'../pods/teacher-assignment/actions': ['createTeacherAssignment'],
+		'../pods/teacher-assignment/end': ['endTeacherAssignment'],
+		'../pods/teacher-assignment/reassign': ['reassignTeacherAssignment'],
 		'../pods/teacher-clinical/actions/consent': ['handleRecordTeacherConsent'],
 		'../pods/teacher-clinical/actions/reviews': ['handleValidateTeacherSubmission', 'handleRequestTeacherCorrection'],
 		'../pods/oral-surgery-draft/actions/drafts': ['ORAL_SURGERY_FORM_FIELDS', 'handleCreateOralSurgeryDraft', 'handleDeclareOralSurgeryConsent', 'handleUpdateOralSurgeryDraft'],
