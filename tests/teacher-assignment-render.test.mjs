@@ -29,12 +29,12 @@ async function render(query, options = {}) {
  const page = (items, pagination) => ({ items, ...pagination });
  const contextItem = { subject_id: subject, subject_name: 'Subject', academic_group_id: group, academic_group_name: 'Group', academic_year: 2026, curriculum_semester: 1 };
  const requests = [];
- const Astro = { cookies: options.cookies ?? {},  url: new URL(`https://fixture.invalid/teacher-assignments?${query}`), response: { headers: new Headers() }, getActionResult: action => action === 'end' ? options.endResult : undefined, redirect: (url, status) => ({ redirect: url, status }) };
+ const Astro = { cookies: options.cookies ?? {},  url: new URL(`https://fixture.invalid/teacher-assignments?${query}`), response: { headers: new Headers() }, getActionResult: action => action === 'end' ? options.endResult : action === 'reassign' ? options.reassignResult : undefined, redirect: (url, status) => ({ redirect: url, status }) };
  const mocks = {
-  actions: { createTeacherAssignment: 'create', endTeacherAssignment: 'end' }, Layout: {}, Fragment: (props) => props.children, ApiError: class ApiError extends Error { constructor(status) { super('error'); this.status = status; } },
+  actions: { createTeacherAssignment: 'create', endTeacherAssignment: 'end', reassignTeacherAssignment: 'reassign' }, Layout: {}, Fragment: (props) => props.children, ApiError: class ApiError extends Error { constructor(status) { super('error'); this.status = status; } },
   getSession: () => 'token', parseTeacherAssignmentPagination: (params) => ({ limit: Number(params.get('limit') ?? 50), offset: Number(params.get('offset') ?? 0) }), parseTeacherAssignmentFilters: (params) => ({ q: params.get('q')?.trim() ?? '' }),
-  listTeacherContexts: async (pagination) => { requests.push('contexts'); return page(options.emptyContexts ? [] : [contextItem], pagination); },
-  listTeacherStudents: async (pagination) => { requests.push('students'); return page(options.emptyStudents ? [] : [{ student_habilitation_id: patient, student_id: subject, nombres: 'Ana', apellidos: 'Pérez' }], pagination); },
+  listTeacherContexts: async (pagination) => { requests.push('contexts'); return page(options.emptyContexts ? [] : pagination.offset === 50 ? [{ ...contextItem, academic_group_id: otherGroup, academic_group_name: 'Grupo B' }] : [contextItem], pagination); },
+  listTeacherStudents: async (pagination) => { requests.push('students'); if (pagination.academic_group_id === otherGroup && pagination.offset === 50) return page(options.targets ?? [target], pagination); return page(options.emptyStudents ? [] : [{ student_habilitation_id: patient, student_id: subject, nombres: 'Ana', apellidos: 'Pérez' }], pagination); },
   listAvailablePatients: async (pagination) => { requests.push('patients'); return page(options.emptyPatients ? [] : [{ patient_id: patient, nombres: 'Luis', apellidos: 'Díaz' }], pagination); },
   listTeacherPatients: async (pagination, cookies, filters) => {
    requests.push({ pagination, filters, authenticated: cookies === Astro.cookies });
@@ -61,6 +61,67 @@ const active = {
  patient_id: '44444444-4444-4444-8444-444444444444', nombres: 'María', apellidos: 'Ríos',
  student_habilitation_id: patient,
 };
+
+const otherGroup = '55555555-5555-4555-8555-555555555555';
+const target = { student_habilitation_id:'66666666-6666-4666-8666-666666666666', student_id:'77777777-7777-4777-8777-777777777777', nombres:'Eva', apellidos:'Sol' };
+
+test('reassignment distinguishes identical names by visible student IDs in each summary and confirmation', async () => {
+ const targets = [target, { ...target, student_id:'88888888-8888-4888-8888-888888888888', student_habilitation_id:'99999999-9999-4999-8999-999999999999' }];
+ const query = `${contextQuery}&reassign=${active.id}&groups_offset=50&destination=${otherGroup}&targets_offset=50`;
+ const result = await render(query, {active:[active], targets});
+ const choices = [...result.html.matchAll(/<details\b[^>]*>([\s\S]*?)<\/details>/g)];
+ assert.equal(choices.length,2);
+ for (const [,choice] of choices) {
+  const id = choice.match(/name="target_student" value="([^"]+)"/)?.[1];
+  const visible = tag => choice.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`))?.[1].replace(/<[^>]*>/g,'') ?? '';
+  assert.ok(visible('summary').includes(`Eva Sol (ID de estudiante: ${id})`));
+  assert.ok(visible('label').includes(`Ana Pérez (ID de estudiante: ${subject})`));
+  assert.ok(visible('label').includes(`Eva Sol (ID de estudiante: ${id})`));
+ }
+ assert.deepEqual(choices.map(([,choice]) => choice.match(/name="target_student" value="([^"]+)"/)[1]), targets.map(row => row.student_id));
+});
+
+test('reassignment displays a distinct paged destination and posts explicit source and destination', async () => {
+ const query = `${contextQuery}&q=Ana&reassign=${active.id}&groups_offset=50&destination=${otherGroup}&targets_offset=50`;
+ const result = await render(query,{active:[active]});
+ const form = result.html.match(/<form method="POST" action="reassign"[\s\S]*?<\/form>/)?.[0] ?? '';
+ assert.match(form,/María Ríos[\s\S]*Ana Pérez[\s\S]*Eva Sol[\s\S]*Grupo B/);
+ assert.match(form,/type="checkbox" name="confirm" value="reassign" required/);
+ const fields = Object.fromEntries([...form.matchAll(/name="([^"]+)" value="([^"]*)"/g)].map(([,key,value])=>[key,value]));
+ assert.deepEqual(fields, {
+  id:active.id, patient_id:active.patient_id, subject_id:subject, academic_group_id:group,
+  student_habilitation_id:patient, student_id:subject, destination:otherGroup,
+  target_habilitation:target.student_habilitation_id, target_student:target.student_id, confirm:'reassign',
+  groups_offset:'50', targets_offset:'50', q:'Ana', limit:'50', offset:'0', student_limit:'50', student_offset:'0',
+  active_limit:'50', active_offset:'0', patient_limit:'50', patient_offset:'0',
+ });
+ assert.doesNotMatch(result.html,/action="(?:end|create)"/);
+});
+
+test('reassignment excludes the holder, unverified groups and stale selections',async () => {
+ for (const suffix of ['','&destination='+group,'&destination='+otherGroup,'&reassign='+active.id]) {
+  const result = await render(contextQuery+'&reassign='+active.id+suffix,{active:[active]});
+  assert.doesNotMatch(result.html,/action="reassign"/);
+  assert.match(result.html,/Volver a las asignaciones activas/);
+ }
+});
+
+test('reassignment redirects to the source list with a one-time result and no mutation fields',async () => {
+ for (const [outcome,message] of [['reassigned',/reasignado correctamente/],['conflict',/destino ya no/],['uncertain',/Verificá ambos grupos/]]) {
+  const data = { outcome,context:subject+':'+group,q:'Ana',limit:50,offset:0,active_limit:50,active_offset:0,
+   student_limit:50,student_offset:50,patient_limit:50,patient_offset:0,destination:otherGroup };
+  const values = new Map();
+  const cookies = {set:(k,v)=>values.set(k,{value:v}),get:k=>values.get(k),delete:k=>values.delete(k)};
+  const result = await render('',{reassignResult:{data},cookies});
+  assert.equal(result.status,303);
+  const url = new URL(result.redirect,'https://fixture.invalid');
+  assert.equal(url.searchParams.get('context'),data.context);
+  assert.equal(url.searchParams.get('q'),'Ana');
+  assert.doesNotMatch(result.redirect,/reassign|destination|target|confirm/);
+  assert.match((await render(url.search.slice(1),{cookies})).html,message);
+  assert.equal(values.size,0);
+ }
+});
 
 test('active assignments use only the verified context and identify patient, assignment and matched student', async () => {
  const result = await render(`${contextQuery}&q=Ana&active_limit=1&active_offset=2&patient_offset=50`, { active: [active] });

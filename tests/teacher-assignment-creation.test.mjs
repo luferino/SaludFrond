@@ -84,6 +84,81 @@ async function fixture(options = {}) {
  return { cookies, requests, load, sandbox };
 }
 
+const other = '11111111-1111-4111-8111-111111111111';
+const newStudent = '22222222-2222-4222-8222-222222222222';
+const newHabilitation = '33333333-3333-4333-8333-333333333333';
+async function move({group=other, fields, rows=[source], reply, writeStatus, targetSubject=ids.subject, duplicate, targetId=newStudent}={}) {
+ const destination = {subject_id:ids.subject, academic_group_id:group, student_habilitation_id:newHabilitation};
+ const context = {subject_id:ids.subject, academic_group_id:ids.group, subject_name:'Materia', academic_group_name:'Grupo', academic_year:2026, curriculum_semester:1};
+ const student = {student_habilitation_id:ids.habilitation, student_id:ids.student, nombres:'Ana', apellidos:'Pérez'};
+ const page = (row,offset) => ({items:[row],limit:50,offset});
+ const f = await fixture({writeStatus,responses:{
+  '/patient-assignment-options/contexts':[page(context,0),page({...context,subject_id:targetSubject,academic_group_id:group},50)],
+  '/patient-assignment-options/students':[page(student,100),page({...student,student_id:targetId,student_habilitation_id:newHabilitation},50)],
+  '/patient-assignments':{items:rows,limit:2,offset:0},
+  [`/patient-assignments/${source.id}/reassign`]:{...assignment(),id:'7',...destination,...reply},
+ }});
+ const {reassignTeacherAssignment} = await f.load('src/pods/teacher-assignment/reassign.ts');
+ const form = new FormData();
+ const input = {
+  id:source.id, patient_id:ids.patient, subject_id:ids.subject, academic_group_id:ids.group,
+  student_id:ids.student, student_habilitation_id:ids.habilitation, destination:group,
+  target_habilitation:newHabilitation, target_student:newStudent, confirm:'reassign',
+  groups_offset:'50', targets_offset:'50', q:' Ana ', limit:'50', offset:'0', student_limit:'50', student_offset:'100',
+  active_limit:'50', active_offset:'0', patient_limit:'50', patient_offset:'0', ...fields,
+ };
+ for (const [key,value] of Object.entries(input)) form.set(key,value);
+ if (duplicate) form.append(duplicate,input[duplicate]);
+ const result = await reassignTeacherAssignment.handler(form,{cookies:f.cookies});
+ return {result, destination, requests:f.requests, writes:f.requests.filter(r=>r.method==='POST')};
+}
+
+test('same and cross-group reassignment refresh both pages and send one atomic JSON write',async () => {
+ for (const group of [ids.group,other]) {
+  const {result,destination,requests,writes} = await move({group});
+  assert.equal(result.outcome,'reassigned');
+  assert.equal(result.q,'Ana');
+  assert.equal(result.student_offset,100);
+  const filters = requests.filter(r=>r.method==='GET').map(r=>Object.fromEntries(new URL(r.url).searchParams));
+  const scope = {subject_id:ids.subject,academic_group_id:ids.group};
+  assert.deepEqual(filters,[{limit:'50',offset:'0'},{limit:'50',offset:'50'},
+   {...scope,limit:'50',offset:'100',q:'Ana'}, {...scope,academic_group_id:group,limit:'50',offset:'50'},
+   {...scope,patient_id:ids.patient,limit:'2',offset:'0'}]);
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].url,`https://backend.invalid/patient-assignments/${source.id}/reassign`);
+  assert.equal(writes[0].redirect,'error');
+  assert.equal(new Headers(writes[0].headers).get('content-type'),'application/json');
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(writes[0].body)),destination);
+ }
+});
+
+test('unconfirmed, self, stale, ambiguous or cross-subject moves cannot write',async () => {
+ for (const options of [
+  ...[{confirm:''},{target_student:ids.student},{target_habilitation:ids.habilitation},{student_id:ids.actor},
+   {id:'1/end'},{extra:'1'},{targets_offset:'10001'}].map(fields=>({fields})),
+  {duplicate:'destination'}, {targetSubject:ids.actor}, {targetId:ids.student},
+  {rows:[source,source]}, {rows:[]}, {rows:[{...source,id:'2'}]},
+ ]) {
+  const {result,writes} = await move(options);
+  assert.equal(writes.length,0);
+  assert.notEqual(result.outcome,'reassigned');
+ }
+});
+
+test('reassignment rejects mismatched replacements and never retries uncertain writes',async () => {
+ for (const [writeStatus,outcome] of [[401,'expired'],[403,'denied'],[409,'conflict'],[500,'uncertain'],[201,'uncertain']]) {
+  const {result,writes} = await move({writeStatus});
+  assert.equal(result.outcome,outcome);
+  assert.equal(writes.length,1);
+ }
+ for (const reply of [{id:source.id},{id:'9223372036854775808'},{subject_id:ids.actor},{patient_id:ids.actor},
+  {student_habilitation_id:ids.habilitation},{academic_group_id:ids.group},{ended_at:iso},{assigned_by:null},{assigned_at:'bad'}]) {
+  const {result,writes} = await move({reply});
+  assert.equal(result.outcome,'uncertain');
+  assert.equal(writes.length,1);
+ }
+});
+
 const endPath = `/patient-assignments/${assignment().id}/end`;
 const source = { ...assignment(), nombres:'Luis', apellidos:'Díaz', documento:'123' };
 const ended = { ...assignment(), ended_at:iso, ended_by:ids.actor, end_reason:'Alta' };
@@ -287,7 +362,7 @@ test('page offers native context-dependent forms, pagination, conflict distincti
  assert.doesNotMatch(source, /\/patients\?/); assert.match(source, /getSession\(Astro.cookies\)/); assert.match(source, /<form[\s\S]*method="POST"/);
  const contextForm = source.match(/<form method="GET"[\s\S]*?<\/form>/)?.[0] ?? '';
  assert.match(contextForm, /name="context"/); assert.match(contextForm,/name="current_context"/); assert.match(contextForm,/name="student_offset"/); assert.match(contextForm,/name="patient_offset"/); assert.doesNotMatch(contextForm,/student_habilitation_id|name="patient_id"/);
- const createForm = source.match(/<form method="POST"[\s\S]*?<\/form>/)?.[0] ?? '';
+ const createForm = source.match(/<form method="POST" action=\{actions\.createTeacherAssignment\}[\s\S]*?<\/form>/)?.[0] ?? '';
  for (const name of ['subject_id','academic_group_id','student_habilitation_id','patient_id']) assert.match(createForm, new RegExp(`name="${name}"`));
  assert.match(createForm, /value=\{item\.student_habilitation_id\}/);
 });
